@@ -40,6 +40,23 @@ function basePayload(session, extra = {}, identity = 'uid') {
   };
 }
 
+// --- retry untuk gangguan sesaat ------------------------------------------
+
+/**
+ * Server kadang membalas 404/5xx sesaat (load-balancer belum sinkron).
+ * APK sendiri tidak punya retry untuk settings/session, tapi CLI perlu
+ * tahan gangguan ini agar tidak gagal hanya karena 404 sesaat.
+ */
+async function withRetry(fn, { attempts = 3, delayMs = 1200, retryOn = [404, 429, 500, 502, 503, 504] } = {}) {
+  let last;
+  for (let i = 0; i < attempts; i++) {
+    last = await fn();
+    if (!retryOn.includes(last.status)) return last;
+    if (i < attempts - 1) await new Promise((r) => setTimeout(r, delayMs));
+  }
+  return last;
+}
+
 // --- worker-app API --------------------------------------------------------
 
 /** POST /worker-app/settings/session — dipanggil tepat setelah login. */
@@ -52,7 +69,7 @@ async function settingsSession(session) {
     'app-token': APP_TOKEN,
     mn,
   };
-  return httpJson('POST', `${BCS_HOST}/worker-app/settings/session`, body);
+  return withRetry(() => httpJson('POST', `${BCS_HOST}/worker-app/settings/session`, body));
 }
 
 /** POST /worker-app/captcha/new — ambil satu captcha. */
@@ -62,6 +79,8 @@ async function newCaptcha(session, wid = 1, includeFuncaptcha = false) {
     token: session.ctToken,
   });
   if (includeFuncaptcha) body.include_funcaptcha = true;
+  // captcha/new TIDAK di-retry: respons {} berarti "belum ada tugas";
+  // pemanggil yang mengulang (seperti APK, tiap 3 detik).
   return httpJson('POST', `${BCS_HOST}/worker-app/captcha/new`, body);
 }
 
@@ -91,7 +110,7 @@ async function captchaResponse(session, captcha, response, { wid = 1, error } = 
   if (error) body.error = error;
   if (captcha.hcaptchaRespKey) body.hcaptchaRespKey = captcha.hcaptchaRespKey;
 
-  return httpJson('POST', `${BCS_HOST}/worker-app/captcha/response`, body);
+  return withRetry(() => httpJson('POST', `${BCS_HOST}/worker-app/captcha/response`, body));
 }
 
 /** POST /worker-app/captcha/skip */
@@ -101,7 +120,7 @@ async function captchaSkipped(session, captcha) {
     br: captcha?.br ?? '',
     token: session.ctToken,
   });
-  return httpJson('POST', `${BCS_HOST}/worker-app/captcha/skip`, body);
+  return withRetry(() => httpJson('POST', `${BCS_HOST}/worker-app/captcha/skip`, body));
 }
 
 /** POST /worker-app/captcha/invalid */
@@ -112,7 +131,7 @@ async function captchaInvalid(session, captcha, error) {
     token: session.ctToken,
     error,
   });
-  return httpJson('POST', `${BCS_HOST}/worker-app/captcha/invalid`, body);
+  return withRetry(() => httpJson('POST', `${BCS_HOST}/worker-app/captcha/invalid`, body));
 }
 
 /** POST /worker-app/user/statistics */
@@ -127,7 +146,7 @@ async function userStatistics(session) {
     ray: rayFor(session.username, mn),
     username: session.username,
   };
-  return httpJson('POST', `${BCS_HOST}/worker-app/user/statistics`, body);
+  return withRetry(() => httpJson('POST', `${BCS_HOST}/worker-app/user/statistics`, body));
 }
 
 /** POST /worker-app/user/status */
@@ -137,7 +156,7 @@ async function updateUserStatus(session, status, isEmulator) {
     status,
   }, 'username');
   if (isEmulator !== undefined) body.isEmulator = isEmulator;
-  return httpJson('POST', `${BCS_HOST}/worker-app/user/status`, body);
+  return withRetry(() => httpJson('POST', `${BCS_HOST}/worker-app/user/status`, body));
 }
 
 /** POST /worker-app/user/screen */
@@ -195,6 +214,7 @@ async function messages() {
 }
 
 module.exports = {
+  withRetry,
   basePayload,
   settingsSession, newCaptcha, captchaResponse, captchaSkipped, captchaInvalid,
   userStatistics, updateUserStatus, updateUserScreen, userAgentNew,
