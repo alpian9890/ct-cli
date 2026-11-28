@@ -11,6 +11,7 @@
  */
 
 const { CT_HOST, APP_VERSION, httpJson, loadSession, saveSession, clearSession } = require('./appclient');
+const account = require('./lib/account');
 
 const AUTH_URL = `${CT_HOST}/webservices/authenticate.ashx`;
 
@@ -45,19 +46,18 @@ async function login(username, password) {
   return session;
 }
 
-/** Pakai sesi tersimpan bila masih ada, kalau tidak login ulang. */
-async function ensureSession({ force = false } = {}) {
-  if (!force) {
+/**
+ * Pakai sesi tersimpan bila masih ada, kalau tidak login ulang.
+ * Kredensial diambil dari lib/account.js (banyak pola env / file akun).
+ */
+async function ensureSession({ force = false, account: accountName, username, password } = {}) {
+  if (!force && !accountName && !username) {
     const existing = loadSession();
     if (existing) return { session: existing, reused: true };
   }
-  const username = process.env.CT_WORKER1_USERNAME;
-  const password = process.env.CT_WORKER1_PASSWORD;
-  if (!username || !password) {
-    throw new Error('Sesi tidak ada/kedaluwarsa dan CT_WORKER1_USERNAME/CT_WORKER1_PASSWORD tidak diset');
-  }
-  const session = await login(username, password);
-  return { session, reused: false };
+  const cred = account.resolveWorker({ name: accountName, username, password });
+  const session = await login(cred.username, cred.password);
+  return { session, reused: false, account: cred };
 }
 
 /** Logout: hentikan sesi di server lalu hapus sesi lokal. */

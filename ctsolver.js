@@ -9,6 +9,7 @@
  */
 
 const cmds = require('./lib/commands');
+const settings = require('./lib/settings');
 const { APP_VERSION } = require('./appclient');
 const out = require('./lib/ui');
 
@@ -26,6 +27,7 @@ ${b('PERINTAH')}
   status                status sesi + browser
   probe                 cek kesehatan semua endpoint
   setting [opsi]        lihat/ubah pengaturan
+  account [opsi]        kelola akun (worker/admin)
   types                 daftar tipe captcha yang didukung
   task [n]              kerjakan n captcha secara manual (default 1)
   solve                 alias task 1
@@ -39,13 +41,21 @@ ${b('OPSI GLOBAL')}
   --json                keluaran JSON (untuk perintah tertentu)
   --profile <nama>      profil sesi (default: default)
 
+${b('AKUN (account)')}
+  ctsolver account                          daftar akun
+  ctsolver account show [nama]              detail akun terpilih
+  ctsolver account add <nama> <user> <pass> [--role worker|admin]
+  ctsolver account rm <nama>                hapus dari file akun
+  ctsolver account use <nama>               jadikan akun default
+
 ${b('PENGATURAN (setting)')}
   ctsolver setting                     tampilkan semua
   ctsolver setting get <kunci>
   ctsolver setting set <kunci> <nilai>
   ctsolver setting reset [kunci]
 
-  kunci: idleMs, maxTokens, rssLimitMb, cdpPort, browser, maxRetries
+  kunci: idleMs, maxTokens, rssLimitMb, cdpPort, browser, maxRetries,
+         retryDelayMs, account
 `);
 }
 
@@ -65,6 +75,12 @@ async function main() {
 
   const [cmd = 'help', ...args] = rest;
 
+  // akun default dari konfigurasi (bila tidak diberikan lewat env/argumen)
+  const cfgAccount = settings.get('account');
+  if (cfgAccount && !process.env.CTSOLVER_ACCOUNT) {
+    process.env.CTSOLVER_ACCOUNT = cfgAccount;
+  }
+
   switch (cmd) {
     case 'version':
     case '--version':
@@ -78,6 +94,8 @@ async function main() {
       usage();
       return 0;
 
+    case 'account':
+    case 'accounts': return cmds.account(args, flags);
     case 'start': return cmds.start(args, flags);
     case 'login': return cmds.login(args, flags);
     case 'logout': return cmds.logout(args, flags);
