@@ -547,6 +547,7 @@ async function solveInBrowser(pool, { pageUrl, siteKey, userAgent, mode = 'v2', 
         showImage(wf);
         const r0 = await ask("  [Enter] cek lagi · 0 = klik checkbox · s = skip > ");
         if (r0 && r0.type === 'hint') {
+          if (r0.value === 'stop') return { stopped: true, mode };
           if (r0.value === 'skip') return { skipped: true, mode };
           if (r0.value === 'reload') continue;
         }
@@ -588,6 +589,7 @@ async function solveInBrowser(pool, { pageUrl, siteKey, userAgent, mode = 'v2', 
 
     // isyarat dari slash command saat menunggu input
     if (rIn && rIn.type === 'hint') {
+      if (rIn.value === 'stop') return { stopped: true, mode };
       if (rIn.value === 'skip') {
         console.log(C.dim('  /skip diterima'));
         return { skipped: true, mode };
