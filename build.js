@@ -94,6 +94,17 @@ function bundle(entry) {
     parts.push(`});`);
   }
 
+  // --- aset web (webapp/public) ditanam sebagai tabel agar tetap satu binary
+  const assetsDir = path.join(ROOT, 'webapp', 'public');
+  const assets = {};
+  if (fs.existsSync(assetsDir)) {
+    for (const name of fs.readdirSync(assetsDir)) {
+      const f = path.join(assetsDir, name);
+      if (fs.statSync(f).isFile()) assets[name] = fs.readFileSync(f, 'utf8');
+    }
+  }
+  parts.push(`globalThis.__CT_ASSETS = ${JSON.stringify(assets)};`);
+
   parts.push(`__require(${rootId});`);
   return parts.join('\n');
 }

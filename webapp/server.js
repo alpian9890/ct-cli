@@ -32,7 +32,16 @@ const MIME = {
 };
 
 function readAsset(rel) {
-  const file = path.join(ASSETS, path.normalize(rel).replace(/^(\.\.[/\\])+/, ''));
+  const name = path.normalize(rel).replace(/^([.][.][/\\])+/, '').replace(/^[/\\]+/, '');
+
+  // 1) aset tertanam (hasil build SEA): tersedia sebagai __CT_ASSETS
+  const embedded = globalThis.__CT_ASSETS;
+  if (embedded && Object.prototype.hasOwnProperty.call(embedded, name)) {
+    return Buffer.from(embedded[name], 'utf8');
+  }
+
+  // 2) fallback: baca dari disk (saat dijalankan dari sumber)
+  const file = path.join(ASSETS, name);
   if (!file.startsWith(ASSETS)) return null;
   try {
     return fs.readFileSync(file);
