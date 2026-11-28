@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>CAPTCHATypers — Worker</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body class="dark">
+<div id="app">
+
+  <!-- ===== Header (mirip AppBar aplikasi) ===== -->
+  <header class="appbar">
+    <button class="icon-btn" id="btnSettings" title="Settings">&#9881;</button>
+
+    <div class="status-center">
+      <div class="status-main" id="statusMain">Login</div>
+      <div class="status-sub" id="statusSub">&nbsp;</div>
+    </div>
+
+    <button class="icon-btn" id="btnLogout" title="Logout">&#9099;</button>
+  </header>
+
+  <!-- ===== Baris akun + statistik ===== -->
+  <section class="accountbar">
+    <div class="acct-left">
+      <span class="dot" id="connDot"></span>
+      <span id="acctName">—</span>
+    </div>
+    <div class="acct-right">
+      <span class="stat"><b id="statSolved">0</b> solved</span>
+      <span class="stat"><b id="statSkipped">0</b> skipped</span>
+      <span class="stat" id="statEarn">—</span>
+    </div>
+  </section>
+
+  <!-- ===== Papan captcha ===== -->
+  <main class="board">
+    <div class="prompt-wrap" id="promptWrap" hidden>
+      <div class="prompt" id="prompt">—</div>
+      <div class="prompt-meta" id="promptMeta"></div>
+    </div>
+
+    <div class="captcha-area" id="captchaArea">
+      <div class="empty" id="emptyState">
+        <div class="empty-icon">&#9203;</div>
+        <div>Menunggu tugas…</div>
+        <div class="empty-sub">Tekan START untuk mulai mengerjakan</div>
+      </div>
+
+      <img id="captchaImg" alt="captcha" hidden>
+
+      <div class="grid-overlay" id="gridOverlay" hidden></div>
+    </div>
+
+    <div class="answer-row" id="answerRow" hidden>
+      <div class="answer-hint" id="answerHint">Klik kotak yang diminta, lalu SUBMIT</div>
+      <div class="answer-actions">
+        <button class="btn btn-ghost" id="btnReload" title="Gambar baru">&#8635; Reload</button>
+        <button class="btn btn-ghost" id="btnReclick" title="Klik ulang checkbox">&#9745; Checkbox</button>
+        <button class="btn btn-warn" id="btnSkip">Skip</button>
+        <button class="btn btn-primary" id="btnSubmit">Submit</button>
+      </div>
+      <div class="selected-count" id="selectedCount"></div>
+    </div>
+  </main>
+
+  <!-- ===== Kontrol bawah (Start/Stop) ===== -->
+  <footer class="bottombar">
+    <button class="btn btn-danger btn-wide" id="btnExit">&#10006; Quit</button>
+    <button class="btn btn-play btn-wide" id="btnPlay">START</button>
+  </footer>
+
+  <div class="toast" id="toast" hidden></div>
+</div>
+
+<!-- ===== Halaman Settings (overlay, mirip aplikasi) ===== -->
+<div class="sheet" id="settingsSheet" hidden>
+  <div class="sheet-card">
+    <div class="sheet-head">
+      <h2>Settings</h2>
+      <button class="icon-btn" id="btnCloseSettings">&#10005;</button>
+    </div>
+
+    <div class="sheet-body">
+      <div class="row">
+        <div class="row-label">Account</div>
+        <div class="row-value" id="setAccount">—</div>
+      </div>
+
+      <div class="row">
+        <label class="row-label" for="setType">Captcha type</label>
+        <select id="setType" class="row-select">
+          <option value="">All types</option>
+        </select>
+      </div>
+
+      <div class="row">
+        <label class="row-label" for="setSound">Sound</label>
+        <input type="checkbox" id="setSound" class="switch">
+      </div>
+
+      <div class="row">
+        <label class="row-label" for="setVibrate">Vibrate</label>
+        <input type="checkbox" id="setVibrate" class="switch">
+      </div>
+
+      <div class="row">
+        <label class="row-label" for="setFuncaptcha">Include FunCaptcha</label>
+        <input type="checkbox" id="setFuncaptcha" class="switch">
+      </div>
+
+      <div class="row">
+        <label class="row-label" for="setDark">Dark mode</label>
+        <input type="checkbox" id="setDark" class="switch">
+      </div>
+
+      <div class="row">
+        <label class="row-label" for="setIdle">Idle timeout (menit)</label>
+        <input type="number" id="setIdle" min="1" max="120" class="row-input">
+      </div>
+
+      <div class="row">
+        <label class="row-label" for="setRetry">Retry delay (ms)</label>
+        <input type="number" id="setRetry" min="500" max="30000" step="500" class="row-input">
+      </div>
+
+      <div class="row">
+        <div class="row-label">Skips left</div>
+        <div class="row-value" id="setSkips">—</div>
+      </div>
+
+      <div class="row col">
+        <div class="row-label">Account (worker)</div>
+        <div class="accounts" id="accountList"></div>
+      </div>
+    </div>
+
+    <div class="sheet-foot">
+      <button class="btn btn-ghost" id="btnSettingsClose2">Close</button>
+      <button class="btn btn-primary" id="btnSettingsSave">Save</button>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>

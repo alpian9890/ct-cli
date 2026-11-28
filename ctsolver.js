@@ -21,7 +21,8 @@ ${b('PENGGUNAAN')}
   ctsolver <perintah> [argumen]
 
 ${b('PERINTAH')}
-  start                 login lalu siap kerja (cek sesi + endpoint)
+  start                 mulai bekerja (terminal, seperti tombol Start APK)
+  start --local [port]  mulai dengan UI web di http://localhost:<port>
   login                 login dan simpan sesi (cookies.json)
   logout                akhiri sesi di server
   status                status sesi + browser

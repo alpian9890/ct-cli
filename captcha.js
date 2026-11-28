@@ -437,14 +437,19 @@ async function shotGrid(cdp, box) {
  * v2: checkbox diklik OTOMATIS, lalu pertanyaan + grid ditampilkan ke user.
  * v3: token otomatis tanpa interaksi.
  */
-async function solveInBrowser(pool, { pageUrl, siteKey, userAgent, mode = 'v2', widgetSize = null, timeoutMs = 120000 }) {
+/**
+ * bukaCaptcha() — buka widget captcha untuk satu tugas dan kembalikan sesi.
+ *
+ * Dipisah dari interaksi agar bisa dikendalikan UI web (tanpa prompt terminal).
+ * Sesi menyediakan operasi: state(), tampilkan(), klik(nomor), reload(), skip().
+ */
+async function bukaCaptcha(pool, { pageUrl, siteKey, userAgent, mode = 'v2', widgetSize = null }) {
   const cdp = await pool.acquire({ userAgent });
 
   if (userAgent) {
-    try { await cdp.send('Network.setUserAgentOverride', { userAgent }); } catch {}
+    try { await cdp.send('Network.setUserAgentOverride', { userAgent }); } catch { /* opsional */ }
   }
 
-  // DOM domain wajib aktif agar DOM.getFrameOwner/describeNode bekerja
   await cdp.send('DOM.enable').catch(() => {});
   await cdp.send('Fetch.enable', {
     patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }],
@@ -482,7 +487,7 @@ async function solveInBrowser(pool, { pageUrl, siteKey, userAgent, mode = 'v2', 
 
   const state = async () => JSON.parse(await cdp.evaluate('JSON.stringify(window.__ct || {})') || '{}');
 
-  // --- fase 1: muat widget ------------------------------------------------
+  // muat widget
   await cdp.send('Page.navigate', { url: `${origin}/` });
   let st = {};
   for (let i = 0; i < 100; i++) {
@@ -495,173 +500,245 @@ async function solveInBrowser(pool, { pageUrl, siteKey, userAgent, mode = 'v2', 
       await waitMs(500);
       continue;
     }
-    if (st.log === 'frame-load-error') return { error: 'frame-load-error', mode };
     if (st.log === 'rendered' || st.token) break;
     await waitMs(300);
   }
-  if (st.token) { pool.noteToken(); return { token: st.token, mode }; }
 
-  // --- fase 2: v3 otomatis -------------------------------------------------
-  if (mode === 'v3') {
-    const start = Date.now();
-    while (Date.now() - start < timeoutMs) {
-      st = await state();
-      if (st.token) { pool.noteToken(); return { token: st.token, mode }; }
-      if (st.log === 'captcha-load-error') return { error: 'captcha-load-error', mode };
+  const session = {
+    mode,
+    cdp,
+    pool,
+    origin,
+    /** Status terkini: token, waktu, tantangan, prompt, kotak. */
+    async status() {
+      const s = await state();
+      if (s.token) return { state: 'token', token: s.token, log: s.log };
+      if (s.log === 'captcha-load-error') return { state: 'error', error: 'captcha-load-error' };
+      if (s.log === 'frame-load-error') return { state: 'error', error: 'frame-load-error' };
+
+      const info = await challengeInfo(cdp);
+      if (info?.grid?.n) {
+        return {
+          state: 'challenge',
+          prompt: mainPrompt(info.prompt) || info.prompt || '',
+          rawPrompt: info.prompt || '',
+          feedback: info.feedback || '',
+          grid: { n: info.grid.n, rows: info.grid.rows, cols: info.grid.cols },
+          startedAt: session.t0,
+        };
+      }
+      return { state: 'widget', log: s.log, startedAt: session.t0 };
+    },
+
+    /** Gambar grid (JPEG base64) untuk ditampilkan di UI. */
+    async gridImage({ format = 'jpeg' } = {}) {
+      const info = await challengeInfo(cdp);
+      if (!info?.grid?.n) return null;
+      const clip = info.grid.box
+        ? { x: Math.max(0, info.grid.box.x - 4), y: Math.max(0, info.grid.box.y - 4),
+            width: info.grid.box.w + 8, height: info.grid.box.h + 8, scale: 1 }
+        : undefined;
+      const shot = format === 'png'
+        ? await cdp.send('Page.captureScreenshot', { format: 'png', clip })
+        : await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 88, clip });
+      return { image: shot.data, grid: { n: info.grid.n, rows: info.grid.rows, cols: info.grid.cols } };
+    },
+
+    /** Gambar seluruh area widget (untuk v2 sebelum tantangan). */
+    async widgetImage({ format = 'jpeg' } = {}) {
+      const anchor = await findFrame(cdp, '/recaptcha/api2/anchor').catch(() => null);
+      const off = await frameOffset(cdp, anchor?.id || null, 'anchor');
+      if (!off || off.w <= 0) return null;
+      const clip = { x: Math.max(0, off.x - 6), y: Math.max(0, off.y - 6),
+        width: off.w + 12, height: off.h + 12, scale: 1 };
+      const shot = format === 'png'
+        ? await cdp.send('Page.captureScreenshot', { format: 'png', clip })
+        : await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 90, clip });
+      return { image: shot.data, box: off };
+    },
+
+    /** Klik kotak bernomor lalu Verify. */
+    async answer(nums) {
+      const info = await challengeInfo(cdp);
+      if (!info?.grid?.n) return { ok: false, error: 'tidak ada tantangan' };
+      const max = info.grid.n;
+      if (nums.some((n) => !Number.isInteger(n) || n < 1 || n > max)) {
+        return { ok: false, error: `nomor harus 1..${max}` };
+      }
+      await clickTiles(cdp, info.frameId, nums);
       await waitMs(400);
+      await clickVerify(cdp, info.frameId);
+      await waitMs(1200);
+      return { ok: true };
+    },
+
+    /** Klik ulang checkbox (bila auto-click gagal). */
+    async reclick() {
+      const okc = await clickCheckbox(cdp, { timeoutMs: 5000 });
+      await waitMs(1500);
+      return { ok: okc };
+    },
+
+    /** Minta gambar tantangan baru. */
+    async reload() {
+      const info = await challengeInfo(cdp);
+      if (!info?.frameId) return { ok: false };
+      const okr = await clickReload(cdp, info.frameId);
+      await waitMs(2000);
+      return { ok: okr };
+    },
+
+    /** Ambil token (bila widget sudah selesai). */
+    async token() {
+      const s = await state();
+      if (s.token) { pool.noteToken(); return s.token; }
+      return null;
+    },
+
+    /** Auto-click checkbox seperti aplikasi (dipanggil sekali). */
+    async autoClick() {
+      return clickCheckbox(cdp);
+    },
+
+    /** Tutup halaman, biarkan browser tetap hidup untuk tugas berikutnya. */
+    async close() {
+      try {
+        await cdp.send('Fetch.disable');
+        await cdp.send('Page.navigate', { url: 'about:blank' });
+      } catch { /* opsional */ }
+    },
+  };
+
+  session.t0 = Date.now();
+  return session;
+}
+
+/**
+ * solveInBrowser — alur terminal (dipakai `ctsolver task`).
+ * Memakai sesi di atas lalu meminta input lewat terminal.
+ */
+async function solveInBrowser(pool, { pageUrl, siteKey, userAgent, mode = 'v2', widgetSize = null, timeoutMs = 120000 }) {
+  const sess = await bukaCaptcha(pool, { pageUrl, siteKey, userAgent, mode, widgetSize });
+  const cdp = sess.cdp;
+
+  try {
+    // token langsung (v3 / invisible)
+    let t = await sess.token();
+    if (t) return { token: t, mode: sess.mode };
+
+    if (sess.mode === 'v3') {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        t = await sess.token();
+        if (t) return { token: t, mode: sess.mode };
+        const stt = await sess.status();
+        if (stt.state === 'error') return { error: stt.error, mode: sess.mode };
+        const info = await challengeInfo(cdp);
+        if (info?.grid?.n) break;
+        await waitMs(400);
+      }
+      if (!t) {
+        const stt = await sess.status();
+        if (stt.state !== 'challenge') return { error: 'timeout', mode: sess.mode };
+      }
     }
-    return { error: 'timeout', mode };
-  }
 
-  // --- fase 3: v2 — klik checkbox OTOMATIS --------------------------------
-  console.log('\n  ' + C.dim('reCAPTCHA v2 — checkbox diklik otomatis...'));
-  await clickCheckbox(cdp);
+    if (sess.mode === 'v2') {
+      console.log('\n  ' + C.dim('reCAPTCHA v2 — checkbox diklik otomatis...'));
+      await sess.autoClick();
+      for (let i = 0; i < 30; i++) {
+        t = await sess.token();
+        if (t) return { token: t, mode: sess.mode };
+        const stt = await sess.status();
+        if (stt.state === 'challenge') break;
+        if (stt.state === 'error') return { error: stt.error, mode: sess.mode };
+        await waitMs(400);
+      }
+    }
 
-  // tunggu tantangan muncul (grid) atau token langsung
-  let info = null;
-  for (let i = 0; i < 30; i++) {
-    st = await state();
-    if (st.token) { pool.noteToken(); return { token: st.token, mode }; }
-    info = await challengeInfo(cdp);
-    if (info?.grid?.n) break;
-    await waitMs(400);
-  }
+    const deadline = Date.now() + timeoutMs;
+    let round = 0;
 
-  // --- fase 4: loop tantangan (bisa multi-ronde) --------------------------
-  const deadline = Date.now() + timeoutMs;
-  let round = 0;
+    while (Date.now() < deadline) {
+      t = await sess.token();
+      if (t) return { token: t, mode: sess.mode };
 
-  while (Date.now() < deadline) {
-    st = await state();
-    if (st.token) { pool.noteToken(); return { token: st.token, mode }; }
-    if (st.log === 'captcha-load-error') return { error: 'captcha-load-error', mode };
+      const stt = await sess.status();
+      if (stt.state === 'error') return { error: stt.error, mode: sess.mode };
 
-    info = await challengeInfo(cdp);
-    if (!info?.grid?.n) {
-      // belum ada grid: beri kesempatan, lalu tampilkan widget
-      await waitMs(700);
-      const retry = await challengeInfo(cdp);
-      if (!retry?.grid?.n) {
-        const wf = await shotWidget(cdp);
+      if (stt.state !== 'challenge') {
+        const wf = await sess.widgetImage({ format: 'png' });
         console.log('  ' + C.yellow('Belum ada tantangan gambar. Widget saat ini:'));
-        showImage(wf);
+        if (wf) showImage(saveShot(wf.image, 'widget'));
         const r0 = await ask("  [Enter] cek lagi · 0 = klik checkbox · s = skip > ");
         if (r0 && r0.type === 'hint') {
-          if (r0.value === 'stop') return { stopped: true, mode };
-          if (r0.value === 'skip') return { skipped: true, mode };
-          if (r0.value === 'reload') continue;
+          if (r0.value === 'stop') return { stopped: true, mode: sess.mode };
+          if (r0.value === 'skip') return { skipped: true, mode: sess.mode };
+          if (r0.value === 'reload') { await sess.reload(); continue; }
         }
-        if (r0 && r0.type === 'cancel') return { skipped: true, mode };
-        const ans = asText(r0).trim();
-        if (ans.toLowerCase() === 's') return { skipped: true, mode };
-        if (ans === '0') {
-          const clicked = await clickCheckbox(cdp, { timeoutMs: 5000 });
-          console.log(clicked ? C.dim('  checkbox diklik ulang...') : C.red('  checkbox tidak ditemukan'));
-          await waitMs(2500);
+        if (r0 && r0.type === 'cancel') return { skipped: true, mode: sess.mode };
+        const a0 = asText(r0).trim();
+        if (a0.toLowerCase() === 's') return { skipped: true, mode: sess.mode };
+        if (a0 === '0') await sess.reclick();
+        continue;
+      }
+
+      round += 1;
+      const gi = await sess.gridImage({ format: 'png' });
+
+      console.log('\n' + C.bold('='.repeat(64)) + C.reset);
+      console.log(C.cyan(' PERTANYAAN: ') + C.bold(stt.prompt || '(lihat gambar)') + C.reset);
+      console.log(C.dim(` Grid ${stt.grid.rows}x${stt.grid.cols} = ${stt.grid.n} kotak · ronde ${round}`) + C.reset);
+      if (stt.feedback) console.log(C.red(` Server: ${stt.feedback}`) + C.reset);
+      console.log(C.bold('='.repeat(64)) + C.reset);
+
+      if (gi) showImage(saveShot(gi.image, 'challenge'), stt.grid.rows, stt.grid.cols);
+
+      console.log(`  ketik nomor kotak (1..${stt.grid.n}), pisah spasi. contoh: 1 3 5`);
+      console.log(`  0 = klik ulang checkbox · r = gambar baru · s = lewati tugas ini`);
+
+      const rIn = await ask('> ');
+
+      if (rIn && rIn.type === 'hint') {
+        if (rIn.value === 'stop') return { stopped: true, mode: sess.mode };
+        if (rIn.value === 'skip') { console.log(C.dim('  /skip diterima')); return { skipped: true, mode: sess.mode }; }
+        if (rIn.value === 'reload') { await sess.reload(); round -= 1; continue; }
+      }
+      if (rIn && rIn.type === 'cancel') return { skipped: true, mode: sess.mode };
+
+      const ans = asText(rIn).trim();
+      if (ans.toLowerCase() === 's') return { skipped: true, mode: sess.mode };
+      if (ans === '0') { await sess.reclick(); round -= 1; continue; }
+      if (ans.toLowerCase() === 'r') { await sess.reload(); round -= 1; continue; }
+
+      let nums = [];
+      if (ans !== '') {
+        nums = ans.split(/[\s,]+/).filter(Boolean).map(Number);
+        if (nums.some((x) => !Number.isInteger(x) || x < 1 || x > stt.grid.n)) {
+          console.log(C.red(`  input tidak valid (1..${stt.grid.n}). ulangi.`) + C.reset);
+          round -= 1;
+          continue;
         }
-        continue;
       }
-      info = retry;
-    }
 
-    round += 1;
-    const g = info.grid;
-    const file = await shotGrid(cdp, g.box);
+      await sess.answer(nums);
 
-    console.log('\n' + C.bold('='.repeat(64)) + C.reset);
-    if (info.prompt) {
-      const q = mainPrompt(info.prompt) || info.prompt;
-      console.log(C.cyan(' PERTANYAAN: ') + C.bold(q) + C.reset);
-    } else {
-      console.log(C.cyan(' PERTANYAAN: ') + C.dim('(tidak terbaca — lihat gambar)'));
-    }
-    console.log(C.dim(` Grid ${g.rows}x${g.cols} = ${g.n} kotak · ronde ${round}`) + C.reset);
-    if (info.feedback) console.log(C.red(` Server: ${info.feedback}`) + C.reset);
-    console.log(C.bold('='.repeat(64)) + C.reset);
-
-    showImage(file, g.rows, g.cols);
-
-    console.log(`  ketik nomor kotak (1..${g.n}), pisah spasi. contoh: 1 3 5`);
-    console.log(`  0 = klik ulang checkbox "I'm not a robot" (bila auto-click gagal)`);
-    console.log(`  r = gambar baru (reload) · s = lewati tugas ini`);
-
-    const rIn = await ask('> ');
-
-    // isyarat dari slash command saat menunggu input
-    if (rIn && rIn.type === 'hint') {
-      if (rIn.value === 'stop') return { stopped: true, mode };
-      if (rIn.value === 'skip') {
-        console.log(C.dim('  /skip diterima'));
-        return { skipped: true, mode };
-      }
-      if (rIn.value === 'reload') {
-        const okR = await clickReload(cdp, info.frameId);
-        console.log(okR ? C.dim('  /reload: gambar baru dimuat') : C.red('  tombol reload tidak ditemukan'));
-        await waitMs(2500);
-        round -= 1;
-        continue;
-      }
-    }
-    if (rIn && rIn.type === 'cancel') return { skipped: true, mode };
-
-    const ans = asText(rIn).trim();
-    if (ans.toLowerCase() === 's') return { skipped: true, mode };
-
-    // 0: klik ulang checkbox secara manual
-    if (ans === '0') {
-      const clicked = await clickCheckbox(cdp, { timeoutMs: 5000 });
-      console.log(clicked ? C.dim('  checkbox diklik ulang...') : C.red('  checkbox tidak ditemukan'));
-      await waitMs(2500);
-      round -= 1; // bukan ronde jawaban
-      continue;
-    }
-
-    // r: minta gambar tantangan baru lalu tampilkan ulang
-    if (ans.toLowerCase() === 'r') {
-      const okReload = await clickReload(cdp, info.frameId);
-      console.log(okReload ? C.dim('  memuat gambar baru...') : C.red('  tombol reload tidak ditemukan'));
-      await waitMs(2500);
-      round -= 1;
-      continue;
-    }
-
-    let nums = [];
-    if (ans !== '0' && ans !== '') {
-      nums = ans.split(/[\s,]+/).filter(Boolean).map(Number);
-      if (nums.some((x) => !Number.isInteger(x) || x < 1 || x > g.n)) {
-        console.log(C.red(`  input tidak valid (1..${g.n}). ulangi.`) + C.reset);
-        round -= 1;
-        continue;
+      // beri waktu server memproses jawaban
+      const rstart = Date.now();
+      while (Date.now() - rstart < 12000) {
+        t = await sess.token();
+        if (t) return { token: t, mode: sess.mode };
+        const chk = await challengeInfo(cdp);
+        if (!chk?.grid?.n) break;
+        if (chk.feedback) break;
+        await waitMs(500);
       }
     }
 
-    await clickTiles(cdp, info.frameId, nums);
-    await waitMs(500);
-    await clickVerify(cdp, info.frameId);
-
-    // tunggu hasil ronde: token / tantangan baru / pesan salah
-    const rstart = Date.now();
-    let settled = false;
-    while (Date.now() - rstart < 12000) {
-      st = await state();
-      if (st.token) { pool.noteToken(); return { token: st.token, mode }; }
-      const chk = await challengeInfo(cdp);
-      if (!chk?.grid?.n) { settled = true; break; }
-      // ronde baru muncul bila nomor kotak berubah / prompt berubah
-      if (chk.feedback) { settled = true; break; }
-      await waitMs(500);
-    }
-    if (settled) {
-      const chk = await challengeInfo(cdp);
-      if (chk?.grid?.n && chk.feedback) {
-        console.log(C.yellow(`  ↻ ${chk.feedback}`) + C.reset);
-      } else if (chk?.grid?.n) {
-        console.log(C.yellow('  ↻ tantangan berikutnya') + C.reset);
-      }
-    }
+    return { error: 'timeout', mode: sess.mode };
+  } finally {
+    await sess.close();
   }
-
-  return { error: 'timeout', mode };
 }
 
 /** Klik tile grid berdasarkan nomor (1-based, baris-mayor) di dalam bframe. */
@@ -717,7 +794,7 @@ async function clickVerify(cdp, frameId) {
 }
 
 module.exports = {
-  solveInBrowser, showImage, ask, saveShot,
+  solveInBrowser, bukaCaptcha, showImage, ask, saveShot,
   widgetHtml, haveDisplayRenderer, findFrame, frameDocId, gridTiles, clickAt, elementCenter,
   clickTiles, clickVerify, clickReload, shotWidget, shotGrid, challengeInfo, clickCheckbox, stripTags, mainPrompt,
   frameOffset,
