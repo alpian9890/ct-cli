@@ -1,0 +1,15 @@
+# Sesi & state lokal — JANGAN di-commit (berisi token/kredensial)
+cookies.json
+.browser-state.json
+
+# Log & artefak uji
+logs/
+*.log
+*.png
+
+# Dependensi (jika ada)
+node_modules/
+
+# Editor / OS
+.DS_Store
+*.swp

@@ -1,0 +1,17 @@
+{
+  "name": "ct-cli",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Replikasi request ct-droid.apk v1.4.6 (sumber: assets/index.android.bundle)",
+  "type": "commonjs",
+  "main": "main.js",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "login": "node main.js login",
+    "status": "node main.js status",
+    "probe": "node main.js probe",
+    "logout": "node main.js logout"
+  }
+}
