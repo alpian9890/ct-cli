@@ -17,6 +17,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const paths = require('./lib/paths');
 
 // --- konstanta persis APK ---------------------------------------------------
 const APP_TOKEN = 'f45f65565JYeew21135FZ55z43';
@@ -116,20 +117,32 @@ async function httpJson(method, url, body) {
 }
 
 // --- session store ---------------------------------------------------------
-const COOKIE_FILE = path.join(__dirname, 'cookies.json');
+// Sesi disimpan di direktori data (~/.ctsolver), bukan di samping kode.
+// Wajib: saat berjalan sebagai binary SEA, __dirname bukan tempat yang bisa ditulis.
+const COOKIE_FILE = paths.FILES.cookies;
+const LEGACY_COOKIE_FILE = path.join(__dirname, 'cookies.json');
 const TTL_MS = 12 * 60 * 60 * 1000; // sesi dianggap segar 12 jam
 
-function readStore() {
+/** Pindahkan cookies.json lama (di samping kode) ke direktori data. */
+function migrateLegacyCookie() {
   try {
-    return JSON.parse(fs.readFileSync(COOKIE_FILE, 'utf8')) || {};
-  } catch {
-    return {};
-  }
+    if (fs.existsSync(COOKIE_FILE)) return;
+    if (!fs.existsSync(LEGACY_COOKIE_FILE)) return;
+    const raw = JSON.parse(fs.readFileSync(LEGACY_COOKIE_FILE, 'utf8'));
+    if (raw && raw.session) {
+      paths.writeJson(COOKIE_FILE, raw);
+      try { fs.unlinkSync(LEGACY_COOKIE_FILE); } catch { /* biarkan */ }
+    }
+  } catch { /* migrasi best-effort */ }
+}
+
+function readStore() {
+  migrateLegacyCookie();
+  return paths.readJson(COOKIE_FILE) || {};
 }
 
 function writeStore(obj) {
-  fs.writeFileSync(COOKIE_FILE, JSON.stringify(obj, null, 2) + '\n', { mode: 0o600 });
-  try { fs.chmodSync(COOKIE_FILE, 0o600); } catch {}
+  paths.writeJson(COOKIE_FILE, obj);
 }
 
 function loadSession({ ignoreTtl = false } = {}) {

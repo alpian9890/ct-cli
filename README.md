@@ -69,6 +69,36 @@ Ketik `/` → daftar saran muncul. Tab melengkapi perintah.
 Saat pengguna mengetik, task otomatis **pause**; setelah perintah selesai,
 task lanjut sendiri (seperti aplikasi Android).
 
+## Install / uninstall
+
+```bash
+ctsolver install                 # root -> /usr/local/bin, non-root -> ~/.local/bin
+ctsolver install --bin /opt/bin/ctsolver
+ctsolver install --from ./dist/ctsolver
+ctsolver install status          # info instalasi + path (--json)
+ctsolver uninstall               # minta konfirmasi (y/N, default No)
+ctsolver uninstall --yes         # tanpa konfirmasi
+ctsolver uninstall --keep-config # hapus binary, simpan konfigurasi
+ctsolver uninstall --dry-run     # lihat saja
+```
+
+Perilaku penting:
+
+- Semua path mengikuti user aktif (`os.homedir()`), bukan `/root` tetap.
+  Override direktori data dengan `CTSOLVER_HOME`.
+- `install` menampilkan **pemilik** (mis. `root (root)`), sehingga jelas
+  siapa yang memasang dan siapa yang boleh menghapus.
+- Aman untuk **self-install**: binary yang sedang berjalan tidak menimpa
+  dirinya secara destruktif (salin ke file sementara lalu `rename` atomik;
+  bila gagal, binary baru disiapkan sebagai `ctsolver.new`).
+- `uninstall` **menolak** menghapus:
+  - binary yang sedang berjalan (beri tahu untuk mengulang setelah keluar)
+  - berkas yang bukan ctsolver
+  - instalasi milik user lain
+- Kepemilikan diverifikasi dari sidecar `.ctsolver.owner.json` di samping
+  binary dan `~/.ctsolver/install.json` — bukan hanya `stat()`, karena pada
+  filesystem dengan uid-mapping (container/overlay) `stat()` bisa menyesatkan.
+
 ## Akun (fleksibel)
 
 Tidak terikat satu nama environment variable. Urutan resolusi:

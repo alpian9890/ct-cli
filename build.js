@@ -36,7 +36,7 @@ function bundle(entry) {
   const resolveReq = (fromDir, req) => {
     if (!req.startsWith('.')) return null; // builtin / paket eksternal
     const base = path.resolve(fromDir, req);
-    for (const cand of [base, base + '.js', path.join(base, 'index.js')]) {
+    for (const cand of [base, base + '.js', base + '.json', path.join(base, 'index.js')]) {
       if (fs.existsSync(cand) && fs.statSync(cand).isFile()) return cand;
     }
     throw new Error(`tidak bisa me-resolve require('${req}') dari ${fromDir}`);
@@ -50,6 +50,12 @@ function bundle(entry) {
     modules.set(abs, { id, source: '' }); // placeholder (hindari rekursi)
     const dir = path.dirname(abs);
     let src = fs.readFileSync(abs, 'utf8');
+
+    // JSON dijadikan modul
+    if (abs.endsWith('.json')) {
+      modules.get(abs).source = `module.exports = ${src};`;
+      return id;
+    }
 
     // buang shebang: hanya boleh ada di baris pertama file hasil bundling
     src = src.replace(/^#![^\n]*\n/, '');

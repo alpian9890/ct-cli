@@ -23,13 +23,14 @@ const { spawn } = require('child_process');
 const fs = require('fs');
 const http = require('http');
 const path = require('path');
+const paths = require('./lib/paths');
 
 // Prioritas: CT_CHROME -> BROWSER_FOR_CAPTCHATYPERS (VPS) -> default lokal
 const CHROME = process.env.CT_CHROME
   || process.env.BROWSER_FOR_CAPTCHATYPERS
   || '/root/.browser/chrome-headless-shell';
 const PORT = Number(process.env.CT_CDP_PORT || 9500);
-const PROFILE = process.env.CT_BROWSER_PROFILE || '/tmp/ct-cli-chrome';
+const PROFILE = process.env.CT_BROWSER_PROFILE || paths.FILES.profile;
 const WEB_PORT = Number(process.env.CT_WEB_PORT || 9501);
 
 // Semua host diarahkan ke server lokal KECUALI host Google (agar api.js asli dimuat).
@@ -41,7 +42,7 @@ const GOOGLE_HOSTS = [
 ];
 const RESOLVER_RULES =
   `MAP * 127.0.0.1:${WEB_PORT}, ` + GOOGLE_HOSTS.map((h) => `EXCLUDE ${h}`).join(', ');
-const STATE_FILE = path.join(__dirname, '.browser-state.json');
+const STATE_FILE = paths.FILES.browserState;
 
 const MAX_TOKENS = Number(process.env.CT_BROWSER_MAX_TOKENS || 40);
 const RSS_LIMIT_MB = Number(process.env.CT_BROWSER_RSS_LIMIT_MB || 750);
@@ -67,12 +68,25 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --- state -----------------------------------------------------------------
 
+const LEGACY_STATE_FILE = path.join(__dirname, '.browser-state.json');
+
+/** Pindahkan state lama (di samping kode) ke direktori data. */
+function migrateLegacyState() {
+  try {
+    if (fs.existsSync(STATE_FILE)) return;
+    if (!fs.existsSync(LEGACY_STATE_FILE)) return;
+    paths.writeJson(STATE_FILE, JSON.parse(fs.readFileSync(LEGACY_STATE_FILE, 'utf8')));
+    try { fs.unlinkSync(LEGACY_STATE_FILE); } catch { /* biarkan */ }
+  } catch { /* best-effort */ }
+}
+
 function readState() {
-  try { return JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')) || {}; } catch { return {}; }
+  migrateLegacyState();
+  return paths.readJson(STATE_FILE) || {};
 }
 
 function writeState(s) {
-  fs.writeFileSync(STATE_FILE, JSON.stringify(s, null, 2) + '\n');
+  paths.writeJson(STATE_FILE, s);
 }
 
 function patchState(patch) {

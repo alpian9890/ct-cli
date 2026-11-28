@@ -27,6 +27,8 @@ ${b('PERINTAH')}
   status                status sesi + browser
   probe                 cek kesehatan semua endpoint
   setting [opsi]        lihat/ubah pengaturan
+  install [opsi]        pasang binary + direktori konfigurasi
+  uninstall [opsi]      hapus binary + konfigurasi
   account [opsi]        kelola akun (worker/admin)
   types                 daftar tipe captcha yang didukung
   task [n]              kerjakan n captcha secara manual (default 1)
@@ -40,6 +42,17 @@ ${b('OPSI GLOBAL')}
   --no-color            matikan warna
   --json                keluaran JSON (untuk perintah tertentu)
   --profile <nama>      profil sesi (default: default)
+
+${b('INSTALL / UNINSTALL')}
+  ctsolver install status                      info instalasi + path
+  ctsolver install --from <bin> --bin <path>   pasang binary
+  ctsolver install                            pasang dari dist/ atau binary aktif
+  ctsolver uninstall [--keep-config]          hapus binary + konfigurasi
+  ctsolver uninstall --yes                    lewati konfirmasi
+  ctsolver uninstall --dry-run                lihat tanpa menghapus
+
+  default: root -> /usr/local/bin · non-root -> $HOME/.local/bin
+  konfigurasi: $HOME/.ctsolver (ikut user, override CTSOLVER_HOME)
 
 ${b('AKUN (account)')}
   ctsolver account                          daftar akun
@@ -94,6 +107,8 @@ async function main() {
       usage();
       return 0;
 
+    case 'install': return cmds.install(args, flags);
+    case 'uninstall': return cmds.uninstall(args, flags);
     case 'account':
     case 'accounts': return cmds.account(args, flags);
     case 'start': return cmds.start(args, flags);
