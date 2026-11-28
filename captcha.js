@@ -14,13 +14,11 @@
  * Tidak ada pemecahan otomatis: keputusan klik sepenuhnya dari user.
  */
 
-const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const readline = require('readline');
-
-const RENDERER = path.join(__dirname, 'render-image.py');
+const renderer = require('./render');
 
 // warna ANSI: C.dim(text) -> teks berwarna, C.reset -> kode reset
 const wrap = (code) => (text) => `\x1b[${code}m${text}\x1b[0m`;
@@ -35,27 +33,27 @@ const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
 // render terminal
 // ---------------------------------------------------------------------------
 
+/** Renderer selalu tersedia: implementasi JS murni tanpa dependensi. */
 function haveDisplayRenderer() {
-  try {
-    execFileSync('python3', ['-c', 'import PIL'], { stdio: 'ignore' });
-    return true;
-  } catch { return false; }
+  return true;
 }
 
 function showImage(file, rows = 0, cols = 0) {
   try {
-    const args = [RENDERER, file];
-    if (rows > 0 && cols > 0) args.push(String(rows), String(cols));
-    const out = execFileSync('python3', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+    const out = rows > 0 && cols > 0
+      ? renderer.showFile(file, { rows, cols })
+      : renderer.showFile(file);
     process.stdout.write(out + '\n');
     return true;
-  } catch {
+  } catch (e) {
+    // fallback: tanpa warna (mis. terminal tidak mendukung)
     try {
-      const args = [RENDERER, file, '--no-color'];
-      if (rows > 0 && cols > 0) args.push(String(rows), String(cols));
-      process.stdout.write(execFileSync('python3', args, { encoding: 'utf8' }) + '\n');
+      const out = rows > 0 && cols > 0
+        ? renderer.showFile(file, { rows, cols, color: false })
+        : renderer.showFile(file, { color: false });
+      process.stdout.write(out + '\n');
       return true;
-    } catch {
+    } catch (e2) {
       console.log(`  [render gagal — buka manual: ${file}]`);
       return false;
     }
@@ -68,9 +66,7 @@ function ask(question) {
 }
 
 function saveShot(b64, name) {
-  const file = path.join(os.tmpdir(), `ct-${name}-${Date.now()}.png`);
-  fs.writeFileSync(file, Buffer.from(b64, 'base64'));
-  return file;
+  return renderer.savePng(b64, name);
 }
 
 /** Screenshot hanya area widget anchor (bukan seluruh halaman). */

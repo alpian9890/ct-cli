@@ -47,6 +47,22 @@ const MAX_TOKENS = Number(process.env.CT_BROWSER_MAX_TOKENS || 40);
 const RSS_LIMIT_MB = Number(process.env.CT_BROWSER_RSS_LIMIT_MB || 750);
 const IDLE_MS = Number(process.env.CT_BROWSER_IDLE_MS || 10 * 60 * 1000);
 
+/** Cache Chrome --version agar tidak memanggil proses tiap kali. */
+let cachedVersion = null;
+function chromeVersion(bin) {
+  if (cachedVersion) return cachedVersion;
+  try {
+    const { execFileSync } = require('child_process');
+    const outv = execFileSync(bin, ['--version'], { encoding: 'utf8', timeout: 10000 }).trim();
+    const m = /(\d+)\.(\d+)\.(\d+)\.(\d+)/.exec(outv);
+    if (m) {
+      cachedVersion = m[0];
+      return cachedVersion;
+    }
+  } catch { /* abaikan */ }
+  return '120.0.0.0';
+}
+
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --- state -----------------------------------------------------------------
@@ -165,9 +181,18 @@ class CDP {
 class BrowserPool {
   constructor(opts = {}) {
     this.port = opts.port || PORT;
-    this.profile = PROFILE;
+    this.profile = opts.profile || PROFILE;
+    this.chrome = opts.chrome || CHROME;
+    this.maxTokens = opts.maxTokens || MAX_TOKENS;
+    this.rssLimitMb = opts.rssLimitMb || RSS_LIMIT_MB;
+    this.idleMs = opts.idleMs || IDLE_MS;
     this.cdp = null;
     this.pid = null;
+  }
+
+  /** Versi Chrome terpasang; dipakai untuk Resource-Metadata noise. */
+  get version() {
+    return chromeVersion(this.chrome);
   }
 
   /** Browser (dari state file) hidup dan CDP menjawab? */
@@ -183,10 +208,10 @@ class BrowserPool {
   /** Alasan recycle, atau null. */
   async recycleReason() {
     const st = readState();
-    if ((st.tokens || 0) >= MAX_TOKENS) return `max-tokens(${st.tokens})`;
+    if ((st.tokens || 0) >= this.maxTokens) return `max-tokens(${st.tokens})`;
     if (st.pid && pidAlive(st.pid)) {
       const { mb } = treeRssMb(st.pid);
-      if (mb > RSS_LIMIT_MB) return `rss-${mb}mb`;
+      if (mb > this.rssLimitMb) return `rss-${mb}mb`;
     }
     return null;
   }
@@ -203,11 +228,16 @@ class BrowserPool {
       `--user-data-dir=${this.profile}`,
       `--host-resolver-rules=${RESOLVER_RULES}`,
       '--ignore-certificate-errors',
+      // kurangi jejak otomasi yang bisa membuat reCAPTCHA menolak
+      '--disable-blink-features=AutomationControlled',
+      '--lang=en-US',
+      '--window-size=420,720',
       'about:blank',
     ];
+    // UA diberikan per-captcha lewat CDP; hanya set saat launch bila tersedia
     if (userAgent) args.push(`--user-agent=${userAgent}`);
 
-    const proc = spawn(CHROME, args, {
+    const proc = spawn(this.chrome, args, {
       detached: true,
       stdio: 'ignore',
     });
@@ -309,7 +339,7 @@ class BrowserPool {
     const st = readState();
     if (!st.pid || !pidAlive(st.pid)) return false;
     if (!st.lastUsed) return false;
-    if (Date.now() - st.lastUsed < IDLE_MS) return false;
+    if (Date.now() - st.lastUsed < this.idleMs) return false;
     await this.shutdown();
     return true;
   }
@@ -322,11 +352,11 @@ class BrowserPool {
       alive,
       pid: st.pid || null,
       tokens: st.tokens || 0,
-      maxTokens: MAX_TOKENS,
+      maxTokens: this.maxTokens,
       rssMb: rss.mb,
       processes: rss.count,
-      rssLimitMb: RSS_LIMIT_MB,
-      idleMs: IDLE_MS,
+      rssLimitMb: this.rssLimitMb,
+      idleMs: this.idleMs,
       idleLeftMs: st.lastUsed ? Math.max(0, IDLE_MS - (Date.now() - st.lastUsed)) : 0,
     };
   }
