@@ -51,6 +51,9 @@ function bundle(entry) {
     const dir = path.dirname(abs);
     let src = fs.readFileSync(abs, 'utf8');
 
+    // buang shebang: hanya boleh ada di baris pertama file hasil bundling
+    src = src.replace(/^#![^\n]*\n/, '');
+
     // ganti require relatif
     src = src.replace(/require\(\s*(['"])(\.[^'"]*)\1\s*\)/g, (m, q, req) => {
       const target = resolveReq(dir, req);
