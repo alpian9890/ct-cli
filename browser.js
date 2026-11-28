@@ -329,7 +329,10 @@ class BrowserPool {
   async shutdown() {
     const st = readState();
     if (this.cdp) { this.cdp.close(); this.cdp = null; }
-    if (st.pid) this.killHard(st.pid);
+    // bunuh seluruh process group bila masih hidup
+    if (st.pid && pidAlive(st.pid)) this.killHard(st.pid);
+    // bersihkan profil agar tidak menumpuk di /tmp
+    try { fs.rmSync(this.profile, { recursive: true, force: true }); } catch { /* opsional */ }
     writeState({});
     await wait(120);
   }
