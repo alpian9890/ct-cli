@@ -1,133 +1,146 @@
-# ct-cli
+# ctsolver
 
-Replika request `ct-droid.apk` v1.4.6 (CAPTCHATypers worker). Semua endpoint,
-header, dan tanda tangan diambil dari `assets/index.android.bundle`.
+CLI untuk CAPTCHATypers worker — replika request `ct-droid.apk` v1.4.6, dapat
+dibangun menjadi **satu binary** tanpa dependensi (tanpa Node/Python di mesin
+target).
 
-## Status analisa (penting dibaca)
-
-| Aspek | Status |
-|---|---|
-| Login worker | **berfungsi** (`authenticate.ashx` → `uid\|token`) |
-| Semua endpoint worker-app | **berfungsi** (200) dengan signature 1:1 |
-| Ambil captcha (`captcha/new`) | **berfungsi** (dapat `page_url`, `site_key`, `br`) |
-| Skip captcha | **berfungsi** (`{"status":"ok"}`) |
-| Token reCAPTCHA | **berhasil** (v2: klik checkbox → token 1.7–3.3 KB) |
-| Kirim jawaban (`captcha/response`) | siap; butuh 1 tugas nyata untuk verifikasi penuh |
-
-### Temuan penting: sitekey server = reCAPTCHA **v2 checkbox**
-
-```
-size=invisible -> captcha-load-error   (widget gagal)
-size=normal    -> api-ready + token    (berhasil)
-```
-
-Jadi widget harus dirender `size: normal` dan user mengklik kotak
-"I'm not a robot" (input `0`). Ini juga menjelaskan kenapa APK menampilkan
-checkbox, bukan invisible. Untuk v3 (`is_v3`) tetap otomatis.
-
-## Kenapa captcha butuh browser (bukan curl)
-
-Sudah diuji HTTP-only (lihat `../analysis/REPORT-2.md`):
-
-```
-anchor  -> mengembalikan recaptcha-token (17xx char), TAPI
-reload  -> ["rresp",null,null,null,null,null,2]     (butuh eksekusi JS)
-payload -> HTTP 405
-userverify -> ["uvresp",null,null,null,1]
-```
-
-`reload` adalah langkah yang menghasilkan token akhir; tanpa runtime JS ia
-selalu `null`. Jadi reCAPTCHA **tidak bisa** diselesaikan dengan curl saja.
-API ct-cli tetap 100% HTTP — browser dipakai **hanya** untuk widget captcha.
-
-## Lifecycle browser (berbasis pengukuran)
-
-`logs/lifecycle.txt`:
-
-| Metrik | Nilai |
-|---|---|
-| Cold start → CDP siap | 1.6–2.0 s |
-| Ambil token (warm) | 3.0–5.0 s |
-| RSS standby | ~400 MB (6 proses) |
-| RSS setelah 15 load | 509 → 593 MB (+16.5%) |
-
-Keputusan:
-
-- **standby**, bukan buka-tutup (hemat ~1.7 s tiap tugas)
-- **recycle** setelah 40 token atau RSS > 750 MB
-- **idle-reap** 10 menit → bebaskan ~400 MB
-- proses browser **detached**; CLI tidak pernah menggantung
-- state di `.browser-state.json` supaya standby lintas-invokasi
-
-Override lewat env: `CT_BROWSER_MAX_TOKENS`, `CT_BROWSER_RSS_LIMIT_MB`,
-`CT_BROWSER_IDLE_MS`, `CT_CDP_PORT`, `CT_CHROME`.
-
-## Pemakaian
+## Binari
 
 ```bash
-cd ct-cli
-export CT_WORKER1_USERNAME=... CT_WORKER1_PASSWORD=...
-
-node main.js login          # simpan sesi ke cookies.json
-node main.js status         # sesi + status browser
-node main.js probe          # cek semua endpoint (tanpa captcha)
-node main.js settings       # skips / misc dari server
-node main.js task 5         # kerjakan 5 captcha (manual, lihat bawah)
-node main.js browser start|stop|status
-node main.js logout
+node build.js                 # hasil: dist/ctsolver
+./dist/ctsolver --version
 ```
 
-Sesi disimpan di `cookies.json` dan dipakai ulang selama < 12 jam, jadi tidak
-perlu login berulang.
+Build memakai Node SEA. Karena injeksi dilakukan ke binary Node host, **build
+harus dijalankan di arsitektur target** (amd64 di VPS, arm64 di mesin ARM).
+Untuk arm64: jalankan `node build.js` pada mesin arm64 (atau Node arm64).
 
-## Cara mengerjakan captcha (manual)
+## Perintah
 
-`node main.js task 1` akan:
-
-1. `captcha/new` → dapat `page_url`, `site_key`, `br`
-2. buka widget di browser (origin = `page_url`, seperti WebView APK)
-3. bila muncul tantangan gambar, screenshot ditampilkan di terminal
-4. Anda memasukkan nomor kotak:
-
+```bash
+ctsolver --version | -v
+ctsolver --help    | -h
+ctsolver start               # mode kerja berkelanjutan (seperti tombol Start APK)
+ctsolver login               # simpan sesi
+ctsolver logout
+ctsolver status
+ctsolver probe               # cek semua endpoint
+ctsolver types               # daftar tipe captcha
+ctsolver setting [...]
+ctsolver account [...]       # kelola akun worker/admin
+ctsolver task [n]            # kerjakan n captcha lalu keluar
+ctsolver browser start|stop|status
+ctsolver doctor              # periksa lingkungan
 ```
-[1]  [2]  [3]
-[4]  [5]  [6]
-[7]  [8]  [9]
 
-> 1 3 5      # pilih kotak 1, 3, 5
-> 0          # kotak sudah otomatis terpilih / tidak perlu klik
-> s          # skip captcha ini
+### ctsolver start
+
+Meniru tombol Start di aplikasi:
+
+1. Minta captcha; bila belum ada, **retry tiap 3000 ms**.
+2. Selama menunggu, tampil **elapsed time beranimasi** (warna berputar) —
+   penanda aplikasi masih hidup.
+3. Tugas datang → indikator berhenti → captcha ditampilkan.
+4. Checkbox **diklik otomatis**, lalu pertanyaan + grid muncul:
+   - ketik nomor kotak (`1 3 5`)
+   - `0` → klik ulang checkbox (bila auto-click gagal)
+   - `r` → reload gambar captcha
+   - `s` → skip tugas ini
+5. Setelah tugas selesai, elapsed time **mulai lagi dari 00:00**.
+
+### Slash command (saat `start` berjalan)
+
+Ketik `/` → daftar saran muncul. Tab melengkapi perintah.
+
+| Perintah | Fungsi |
+|---|---|
+| `/setting` | lihat semua pengaturan |
+| `/priority <n>` | ubah prioritas tugas |
+| `/type <tipe\|auto>` | pilih tipe captcha yang dikerjakan |
+| `/types` | daftar tipe yang didukung |
+| `/skip` | lewati captcha yang sedang tampil |
+| `/reload` | minta gambar baru |
+| `/stop` | berhenti mengerjakan (tetap di aplikasi) |
+| `/resume` | lanjut mengerjakan |
+| `/stats` | statistik sesi |
+| `/help` | bantuan |
+| `/exit`, `/quit` | keluar |
+
+Saat pengguna mengetik, task otomatis **pause**; setelah perintah selesai,
+task lanjut sendiri (seperti aplikasi Android).
+
+## Akun (fleksibel)
+
+Tidak terikat satu nama environment variable. Urutan resolusi:
+
+1. argumen eksplisit
+2. `CTSOLVER_ACCOUNT=<nama>`
+3. `CTSOLVER_ACCOUNT_<NAMA>_USERNAME` / `_PASSWORD`
+4. `CTSOLVER_WORKER_USERNAME` / `CTSOLVER_WORKER_PASSWORD`
+5. `CTSOLVER_ADMIN_USERNAME` / `CTSOLVER_ADMIN_PASSWORD`
+6. `CT_WORKER<N>_USERNAME` / `_PASSWORD`, `CT_ADMIN_*`
+7. `~/.ctsolver/accounts.json`
+
+```bash
+ctsolver account                         # daftar
+ctsolver account show worker
+ctsolver account add budi <user> <pass> --role worker
+ctsolver account use budi                # akun default
 ```
 
-5. token dikirim ke `captcha/response` dengan `crown` + `mn` + `ray` asli
-6. bila server minta retry, gambar terbaru ditampilkan lagi
+Kata sandi **tidak pernah** ditampilkan; file akun dibuat `0600`.
 
-Untuk **reCAPTCHA v3**: tidak ada klik; token otomatis. Bila server meminta
-klik kotak, gunakan `0` atau nomor kotak sesuai instruksi.
+## Pengaturan
 
-**Captcha yang tidak bisa diselesaikan akan di-skip** lewat endpoint resmi
-(`captcha/skip`) agar tidak terkena timeout/sanksi.
+```bash
+ctsolver setting
+ctsolver setting set idleMs 300000
+ctsolver setting set browser /usr/local/bin/chrome-headless-shell
+ctsolver setting get maxTokens
+ctsolver setting reset
+```
+
+Kunci: `idleMs`, `maxTokens`, `rssLimitMb`, `cdpPort`, `browser`,
+`maxRetries`, `retryDelayMs`, `account`.
+Lokasi: `~/.ctsolver/config.json`.
+
+## Tipe captcha
+
+`ctsolver types` menampilkan semuanya. Strategi:
+
+- **widget** — butuh interaksi (v2, v2-invisible, v2-enterprise, hcaptcha,
+  geetest, funcaptcha, turnstile, capy, tiktok, BLS, grid)
+- **token** — otomatis (v3, v3-enterprise)
+- **proxy** — harus di halaman asli (cloudflare-challenge)
+
+## Catatan teknis
+
+- API 100% HTTP; browser hanya dipakai untuk widget captcha, karena token
+  reCAPTCHA tidak bisa dibuat tanpa runtime JS (dibuktikan di
+  `../analysis/REPORT-2.md`).
+- `captcha/new` yang membalas `{}` berarti "belum ada tugas" — diulang tiap
+  3000 ms tanpa pesan error, sama seperti APK.
+- Browser **selalu ditutup** setelah `task`/`start` berakhir, termasuk pada
+  SIGINT/SIGTERM, agar memori tidak terbebani.
+- Render gambar memakai decoder PNG murni JS (`png.js`), jadi tidak butuh
+  Python/Pillow.
 
 ## Struktur
 
-| File | Isi |
-|---|---|
-| `main.js` | entrypoint / dispatch perintah |
-| `login.js` | autentikasi + sesi |
-| `worker.js` | semua endpoint worker-app + signature |
-| `captcha.js` | render terminal + alur solver manual |
-| `appclient.js` | `mn`, `ray`, `crown`, HTTP, session store |
-| `browser.js` | lifecycle browser (standby/recycle/idle-reap) |
-| `render-image.py` | render gambar → blok ANSI bernomor |
-| `cookies.json` | sesi login |
-| `feasibility.js`, `token-test.js`, `lifecycle-bench.js`, `mem-bench.js` | alat uji |
-
-## Batasan yang jujur
-
-- **Origin binding**: reCAPTCHA mengikat token ke origin halaman. ct-cli
-  memaksa origin = `page_url` captcha lewat CDP `Fetch` interception.
-  Untuk sebagian situs Google menolak dan mengembalikan
-  `captcha-load-error`; dalam kasus itu captcha di-skip.
-- Tampilan gambar di terminal tergantung dukungan ANSI truecolor
-  (`render-image.py` fallback ke ASCII bila `--no-color`).
-- Tidak ada otomatisasi captcha: keputusan klik sepenuhnya dari Anda.
+```
+ctsolver.js        entrypoint CLI
+lib/commands.js    implementasi subcommand
+lib/account.js     manajemen akun worker/admin
+lib/settings.js    konfigurasi persisten
+lib/repl.js        indikator elapsed + slash command
+lib/input.js       hub input tunggal (REPL & captcha)
+lib/ui.js          warna & tabel
+appclient.js       signature APK (mn/ray/crown), HTTP, sesi
+login.js           autentikasi
+worker.js          endpoint worker-app
+captcha.js         alur captcha (auto-click, prompt, grid)
+captchatypes.js    pemetaan tipe captcha
+browser.js         lifecycle browser
+png.js, render.js  PNG decoder + renderer terminal
+build.js           bundler + SEA
+```
