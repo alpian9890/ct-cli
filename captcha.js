@@ -19,6 +19,7 @@ const os = require('os');
 const path = require('path');
 const readline = require('readline');
 const renderer = require('./render');
+const input = require('./lib/input');
 
 // warna ANSI: C.dim(text) -> teks berwarna, C.reset -> kode reset
 const wrap = (code) => (text) => `\x1b[${code}m${text}\x1b[0m`;
@@ -60,9 +61,22 @@ function showImage(file, rows = 0, cols = 0) {
   }
 }
 
-function ask(question) {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-  return new Promise((resolve) => rl.question(question, (a) => { rl.close(); resolve(a.trim()); }));
+/**
+ * Ajukan pertanyaan ke pengguna lewat hub input.
+ * Mengembalikan { type, value }:
+ *   type='answer' -> value adalah teks jawaban
+ *   type='hint'   -> value adalah isyarat dari slash command (skip/reload)
+ *   type='cancel' -> pengguna menekan Esc/Ctrl+C
+ */
+async function ask(question) {
+  const r = await input.question(question);
+  if (r.type === 'answer') return r.value;
+  return r; // { type:'hint'|'cancel', value }
+}
+
+/** Normalisasi hasil ask() menjadi string untuk kode lama. */
+function asText(r) {
+  return typeof r === 'string' ? r : '';
 }
 
 function saveShot(b64, name) {
@@ -531,7 +545,13 @@ async function solveInBrowser(pool, { pageUrl, siteKey, userAgent, mode = 'v2', 
         const wf = await shotWidget(cdp);
         console.log('  ' + C.yellow('Belum ada tantangan gambar. Widget saat ini:'));
         showImage(wf);
-        const ans = (await ask("  [Enter] cek lagi · 0 = klik checkbox · s = skip > ")).trim();
+        const r0 = await ask("  [Enter] cek lagi · 0 = klik checkbox · s = skip > ");
+        if (r0 && r0.type === 'hint') {
+          if (r0.value === 'skip') return { skipped: true, mode };
+          if (r0.value === 'reload') continue;
+        }
+        if (r0 && r0.type === 'cancel') return { skipped: true, mode };
+        const ans = asText(r0).trim();
         if (ans.toLowerCase() === 's') return { skipped: true, mode };
         if (ans === '0') {
           const clicked = await clickCheckbox(cdp, { timeoutMs: 5000 });
@@ -564,7 +584,25 @@ async function solveInBrowser(pool, { pageUrl, siteKey, userAgent, mode = 'v2', 
     console.log(`  0 = klik ulang checkbox "I'm not a robot" (bila auto-click gagal)`);
     console.log(`  r = gambar baru (reload) · s = lewati tugas ini`);
 
-    const ans = (await ask('> ')).trim();
+    const rIn = await ask('> ');
+
+    // isyarat dari slash command saat menunggu input
+    if (rIn && rIn.type === 'hint') {
+      if (rIn.value === 'skip') {
+        console.log(C.dim('  /skip diterima'));
+        return { skipped: true, mode };
+      }
+      if (rIn.value === 'reload') {
+        const okR = await clickReload(cdp, info.frameId);
+        console.log(okR ? C.dim('  /reload: gambar baru dimuat') : C.red('  tombol reload tidak ditemukan'));
+        await waitMs(2500);
+        round -= 1;
+        continue;
+      }
+    }
+    if (rIn && rIn.type === 'cancel') return { skipped: true, mode };
+
+    const ans = asText(rIn).trim();
     if (ans.toLowerCase() === 's') return { skipped: true, mode };
 
     // 0: klik ulang checkbox secara manual
