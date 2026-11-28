@@ -63,7 +63,19 @@ function render(img, { width = 78, color = supportsColor() } = {}) {
 /**
  * Render grid NxM dengan label nomor di kiri-atas tiap sel.
  */
-function renderNumberedGrid(img, rows, cols, { cellWidth = 22, color = supportsColor() } = {}) {
+/** Lebar terminal (kolom), fallback 100. */
+function termWidth() {
+  return process.stdout.columns || 100;
+}
+
+function renderNumberedGrid(img, rows, cols, { cellWidth = null, color = supportsColor() } = {}) {
+  // hitung lebar sel: (lebar terminal - label - jarak) / jumlah kolom
+  const tw = termWidth();
+  const labelW = 5;           // "[16] "
+  const gap = 1;
+  const auto = Math.floor((tw - cols * (labelW + gap)) / cols);
+  const useW = Math.max(8, Math.min(cellWidth || auto, 40));
+
   const cw = img.width / cols;
   const chh = img.height / rows;
   const out = [];
@@ -74,7 +86,7 @@ function renderNumberedGrid(img, rows, cols, { cellWidth = 22, color = supportsC
     for (let c = 0; c < cols; c++) {
       const cell = crop(img, Math.round(c * cw), Math.round(r * chh),
         Math.round(cw), Math.round(chh));
-      const txt = render(cell, { width: cellWidth, color }).split('\n');
+      const txt = render(cell, { width: useW, color }).split('\n');
       if (txt.length) txt[0] = `[${n}] ` + txt[0];
       blocks.push(txt);
       n++;
