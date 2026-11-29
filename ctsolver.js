@@ -36,6 +36,7 @@ ${b('PERINTAH')}
   solve                 alias task 1
   browser [start|stop|status]
   doctor                periksa lingkungan (node, browser, sesi)
+  proxy [status|guide]  cara menyetel proxy verifikasi di browser
   version, --version, -v
   help, --help, -h
 
@@ -124,6 +125,7 @@ async function main() {
     case 'solve': return cmds.task(['1', ...args], flags);
     case 'browser': return cmds.browser(args, flags);
     case 'doctor': return cmds.doctor(args, flags);
+    case 'proxy': return cmds.proxy(args, flags);
 
     default:
       out.error(`perintah tidak dikenal: ${cmd}`);

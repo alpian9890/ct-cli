@@ -268,6 +268,26 @@ async function frameDocId(cdp, frameId) {
   return d?.node?.contentDocument?.nodeId || null;
 }
 
+/**
+ * DOM.querySelector dengan beberapa percobaan.
+ *
+ * bframe sempat berganti dokumen tepat saat ronde baru dibuat, sehingga
+ * nodeId sesaat menjadi tidak valid dan query mengembalikan null/error.
+ */
+async function queryRetry(cdp, docId, selector, { attempts = 4, delayMs = 120, all = false } = {}) {
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const r = all
+        ? await cdp.send('DOM.querySelectorAll', { nodeId: docId, selector })
+        : await cdp.send('DOM.querySelector', { nodeId: docId, selector });
+      const ok = all ? (r && r.nodeIds && r.nodeIds.length) : (r && r.nodeId !== undefined && r.nodeId !== null);
+      if (ok) return r;
+    } catch { /* coba lagi */ }
+    await waitMs(delayMs);
+  }
+  return all ? { nodeIds: [] } : { nodeId: null };
+}
+
 /** Daftar tile grid di bframe: jumlah baris/kolom/kotak + bbox tabel. */
 async function gridTiles(cdp) {
   const bf = await findFrame(cdp, '/recaptcha/api2/bframe');
@@ -325,11 +345,11 @@ async function challengeInfo(cdp) {
   }
 
   // --- grid -----------------------------------------------------------
-  const table = await cdp.send('DOM.querySelector', { nodeId: docId, selector: 'table' }).catch(() => null);
+  const table = await queryRetry(cdp, docId, 'table');
   if (!table?.nodeId) return { frameId: bf.id, prompt, grid: null };
 
-  const cells = await cdp.send('DOM.querySelectorAll', { nodeId: docId, selector: 'table td' }).catch(() => null);
-  const rowsQ = await cdp.send('DOM.querySelectorAll', { nodeId: docId, selector: 'table tr' }).catch(() => null);
+  const cells = await queryRetry(cdp, docId, 'table td', { all: true });
+  const rowsQ = await queryRetry(cdp, docId, 'table tr', { all: true });
   const n = cells?.nodeIds?.length || 0;
   const rows = rowsQ?.nodeIds?.length || 3;
   const cols = n && rows ? Math.round(n / rows) : 3;
@@ -354,7 +374,46 @@ async function challengeInfo(cdp) {
     }
   }
 
-  return { frameId: bf.id, prompt, feedback, grid: { n, rows, cols, box: gridBox } };
+  // --- tombol aksi: "Skip" (Next) atau "Verify" -------------------------
+  let buttonLabel = null;
+  let buttonId = null;
+  const btn = await queryRetry(cdp, docId, '#recaptcha-verify-button');
+  if (btn && btn.nodeId !== undefined && btn.nodeId !== null) {
+    buttonId = 'recaptcha-verify-button';
+    const h = await cdp.send('DOM.getOuterHTML', { nodeId: btn.nodeId }).catch(() => null);
+    buttonLabel = stripTags(h?.outerHTML || '').trim() || null;
+  }
+
+  // --- identitas ronde: payload tile pertama (berubah tiap ronde) --------
+  let roundId = null;
+  const firstImg = await queryRetry(cdp, docId, 'table td img');
+  if (firstImg && firstImg.nodeId !== undefined && firstImg.nodeId !== null) {
+    const h = await cdp.send('DOM.getOuterHTML', { nodeId: firstImg.nodeId }).catch(() => null);
+    const m = /p=([^"&]+)/.exec(h?.outerHTML || '');
+    if (m) roundId = m[1].slice(0, 24);
+  }
+
+  // --- tile yang sudah aktif/terpilih ------------------------------------
+  let selectedTiles = 0;
+  try {
+    const sel = await cdp.send('DOM.querySelectorAll', {
+      nodeId: docId, selector: 'table td.rc-imageselect-tileselected',
+    });
+    selectedTiles = (sel.nodeIds || []).length;
+  } catch { /* opsional */ }
+
+  return {
+    frameId: bf.id,
+    prompt,
+    feedback,
+    buttonId,
+    buttonLabel,
+    // "Skip" = ada gambar berikutnya (Next); "Verify" = ronde terakhir
+    isFinal: !buttonLabel || /verify|verifikasi/i.test(buttonLabel),
+    roundId,
+    selectedTiles,
+    grid: { n, rows, cols, box: gridBox },
+  };
 }
 
 /**
@@ -462,6 +521,11 @@ async function bukaCaptcha(pool, { pageUrl, siteKey, userAgent, mode = 'v2', wid
   let currentHtml = widgetHtml({ siteKey, size: initialSize });
 
   cdp.onEvent = async (method, params) => {
+    // frame screencast (widget live) -> handler terpisah
+    if (method === 'Page.screencastFrame') {
+      if (session._castHandler) session._castHandler(params);
+      return;
+    }
     if (method !== 'Fetch.requestPaused') return;
     const url = params.request.url;
     const isOurs = params.resourceType === 'Document'
@@ -524,6 +588,10 @@ async function bukaCaptcha(pool, { pageUrl, siteKey, userAgent, mode = 'v2', wid
           rawPrompt: info.prompt || '',
           feedback: info.feedback || '',
           grid: { n: info.grid.n, rows: info.grid.rows, cols: info.grid.cols },
+          buttonLabel: info.buttonLabel || null,
+          isFinal: !!info.isFinal,
+          roundId: info.roundId || null,
+          selectedTiles: info.selectedTiles || 0,
           startedAt: session.t0,
         };
       }
@@ -565,11 +633,22 @@ async function bukaCaptcha(pool, { pageUrl, siteKey, userAgent, mode = 'v2', wid
       if (nums.some((n) => !Number.isInteger(n) || n < 1 || n > max)) {
         return { ok: false, error: `nomor harus 1..${max}` };
       }
+
+      // klik kotak yang dipilih
       await clickTiles(cdp, info.frameId, nums);
       await waitMs(400);
+
+      // klik tombol: labelnya "Skip" (lanjut gambar berikutnya) atau "Verify"
       await clickVerify(cdp, info.frameId);
       await waitMs(1200);
-      return { ok: true };
+
+      return {
+        ok: true,
+        clicked: nums,
+        isFinal: !!info.isFinal,
+        buttonLabel: info.buttonLabel,
+        roundId: info.roundId,
+      };
     },
 
     /** Klik ulang checkbox (bila auto-click gagal). */
@@ -598,6 +677,67 @@ async function bukaCaptcha(pool, { pageUrl, siteKey, userAgent, mode = 'v2', wid
     /** Auto-click checkbox seperti aplikasi (dipanggil sekali). */
     async autoClick() {
       return clickCheckbox(cdp);
+    },
+
+    // --- kontrol tampilan langsung (widget asli, bukan screenshot) --------
+    _casting: false,
+
+    /** Mulai streaming frame widget asli ke UI (CDP screencast). */
+    async startCast({ width = 420, height = 640, quality = 72, onFrame } = {}) {
+      try {
+        await cdp.send('Emulation.setDeviceMetricsOverride', {
+          width, height, deviceScaleFactor: 2, mobile: true,
+        });
+      } catch { /* opsional */ }
+
+      // simpan handler frame terpisah; cdp.onEvent yang sudah ada tetap dipakai
+      session._castHandler = (p) => {
+        // ACK wajib; tanpa ini Chrome hanya mengirim satu frame.
+        // Ack dikirim tanpa ditunggu agar tidak memperlambat aliran frame.
+        cdp.send('Page.screencastFrameAck', { sessionId: p.sessionId }).catch(() => {});
+        if (onFrame) onFrame(p.data, p.metadata || {});
+      };
+      await cdp.send('Page.startScreencast', {
+        format: 'jpeg', quality, maxWidth: width, maxHeight: height, everyNthFrame: 1,
+      });
+      session._casting = true;
+    },
+
+    /** Hentikan streaming. */
+    async stopCast() {
+      if (!session._casting) return;
+      try { await cdp.send('Page.stopScreencast'); } catch { /* opsional */ }
+      session._castHandler = null;
+      session._casting = false;
+    },
+
+    // --- relay input: klik dilakukan di halaman captcha ASLI --------------
+    /** Klik pada koordinat CSS di viewport widget. */
+    async tap(x, y) {
+      await clickAt(cdp, x, y);
+      return { ok: true };
+    },
+
+    /** Ketik teks (mis. jawaban audio) ke elemen yang fokus. */
+    async typeText(text) {
+      for (const ch of String(text)) {
+        await cdp.send('Input.dispatchKeyEvent', { type: 'char', text: ch });
+      }
+      return { ok: true };
+    },
+
+    /** Tekan tombol khusus: Enter / Tab / Backspace. */
+    async key(name) {
+      const map = {
+        Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 },
+        Tab: { key: 'Tab', code: 'Tab', windowsVirtualKeyCode: 9 },
+        Backspace: { key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 },
+      };
+      const k = map[name];
+      if (!k) return { ok: false };
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', ...k });
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...k });
+      return { ok: true };
     },
 
     /** Tutup halaman, biarkan browser tetap hidup untuk tugas berikutnya. */
@@ -793,8 +933,62 @@ async function clickVerify(cdp, frameId) {
   await clickAt(cdp, (q[0] + q[4]) / 2 + off.x, (q[1] + q[5]) / 2 + off.y);
 }
 
+/**
+ * Ambil URL tile asli dari ronde aktif (gambar dari Google, bukan screenshot).
+ * @param {object} cdp
+ * @returns {Promise<{urls:string[], rows:number, cols:number, n:number}|null>}
+ */
+async function tileUrls(cdp) {
+  const bf = await findFrame(cdp, '/recaptcha/api2/bframe');
+  if (!bf) return null;
+  const docId = await frameDocId(cdp, bf.id);
+  if (!docId) return null;
+
+  const imgs = await queryRetry(cdp, docId, 'table td img', { all: true });
+  const ids = imgs.nodeIds || [];
+  if (!ids.length) return null;
+
+  const urls = [];
+  for (const id of ids) {
+    const h = await cdp.send('DOM.getOuterHTML', { nodeId: id }).catch(() => null);
+    const m = /src="([^"]+)"/.exec(h?.outerHTML || '');
+    if (m) urls.push(m[1].replace(/&amp;/g, '&'));
+  }
+
+  const rowsQ = await queryRetry(cdp, docId, 'table tr', { all: true });
+  const rows = (rowsQ.nodeIds || []).length || 3;
+  const cols = urls.length && rows ? Math.round(urls.length / rows) : 3;
+
+  return { urls, rows, cols, n: urls.length };
+}
+
+/**
+ * Unduh tile sebagai data URI agar bisa ditampilkan langsung di UI.
+ * Google mengizinkan pengambilan tanpa cookie untuk URL payload ini.
+ */
+async function tileImages(cdp) {
+  const info = await tileUrls(cdp);
+  if (!info) return null;
+
+  const tiles = [];
+  for (const url of info.urls) {
+    try {
+      const r = await fetch(url, { headers: { 'User-Agent': 'Mozilla/5.0' } });
+      if (!r.ok) { tiles.push(null); continue; }
+      const type = r.headers.get('content-type') || 'image/jpeg';
+      const buf = Buffer.from(await r.arrayBuffer());
+      // batasi ukuran agar respons tidak membengkak
+      if (buf.length > 300 * 1024) { tiles.push(null); continue; }
+      tiles.push(`data:${type};base64,${buf.toString('base64')}`);
+    } catch {
+      tiles.push(null);
+    }
+  }
+  return { tiles, rows: info.rows, cols: info.cols, n: info.n };
+}
+
 module.exports = {
-  solveInBrowser, bukaCaptcha, showImage, ask, saveShot,
+  solveInBrowser, bukaCaptcha, tileUrls, tileImages, showImage, ask, saveShot,
   widgetHtml, haveDisplayRenderer, findFrame, frameDocId, gridTiles, clickAt, elementCenter,
   clickTiles, clickVerify, clickReload, shotWidget, shotGrid, challengeInfo, clickCheckbox, stripTags, mainPrompt,
   frameOffset,

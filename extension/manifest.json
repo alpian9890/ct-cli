@@ -1,0 +1,44 @@
+{
+  "manifest_version": 3,
+  "name": "ctsolver bridge",
+  "version": "1.0.0",
+  "description": "Menghubungkan dashboard ctsolver dengan widget reCAPTCHA asli di browser Anda (tanpa proxy, tanpa headless).",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "declarativeNetRequest",
+    "declarativeNetRequestWithHostAccess",
+    "tabs",
+    "scripting",
+    "storage",
+    "webNavigation"
+  ],
+  "host_permissions": [
+    "http://localhost/*",
+    "http://127.0.0.1/*",
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://localhost/*", "http://127.0.0.1/*"],
+      "js": ["bridge_localhost.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    },
+    {
+      "matches": ["<all_urls>"],
+      "include_globs": ["*__ct_ext=1*"],
+      "js": ["content_isolated.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["widget_main.js", "widget.css"],
+      "matches": ["<all_urls>"]
+    }
+  ]
+}

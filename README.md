@@ -21,6 +21,7 @@ Untuk arm64: jalankan `node build.js` pada mesin arm64 (atau Node arm64).
 ctsolver --version | -v
 ctsolver --help    | -h
 ctsolver start               # mode kerja berkelanjutan (seperti tombol Start APK)
+ctsolver start --local [p]   # UI web + verifikasi 1:1 di browser Anda
 ctsolver login               # simpan sesi
 ctsolver logout
 ctsolver status
@@ -31,7 +32,53 @@ ctsolver account [...]       # kelola akun worker/admin
 ctsolver task [n]            # kerjakan n captcha lalu keluar
 ctsolver browser start|stop|status
 ctsolver doctor              # periksa lingkungan
+ctsolver proxy [status|guide] # cara menyetel proxy verifikasi di browser
 ```
+
+### ctsolver start --local
+
+Mode web dengan tampilan **1:1 seperti aplikasi Android**: widget reCAPTCHA
+asli dirender di browser Anda pada origin `page_url` yang sah (setara WebView
+`baseUrl` di APK), sehingga checkbox, tile, serta tombol Next/Verify semuanya
+asli dan bisa diklik langsung — tanpa screenshot dan tanpa screencast.
+
+Cara kerjanya:
+
+1. `ctsolver` menjalankan proxy HTTP lokal pada port tetap (`8899`).
+2. Proxy menyajikan halaman verifikasi untuk `page_url` **tepat pada origin
+   aslinya** (mis. `http://contoh.com`), lalu meneruskan permintaan lain
+   apa adanya. HTTPS diteruskan sebagai tunnel murni.
+3. Anda mengatur proxy browser **sekali saja**:
+
+   - Proxy HTTP: `127.0.0.1:8899`, atau
+   - PAC: `http://127.0.0.1:8899/proxy.pac` (HTTPS otomatis langsung).
+
+4. Buka tugas dari UI web; halaman verifikasi terbuka di tab baru. Selesaikan
+   verifikasi di sana — token dikirim balik otomatis ke solver.
+
+Halaman verifikasi menampilkan panel + widget reCAPTCHA **asli** pada origin
+`page_url` (first-party), persis model WebView APK. Widget **tidak** ditanam
+di halaman `localhost`: browser memblokir inisialisasi reCAPTCHA di iframe
+pihak ketiga (sudah diuji — `api.js` termuat tetapi `grecaptcha` tidak pernah
+siap). Karena itu tersedia dua tombol:
+
+- **Buka Verifikasi** — buka tab baru pada origin asli.
+- **Tab ini** — tampilkan captcha di tab yang sama (ada tautan kembali ke panel).
+
+Bila aset Google lambat, halaman otomatis beralih ke domain resmi alternatif
+`www.recaptcha.net` setelah 8 detik.
+
+UI memeriksa sendiri apakah proxy benar-benar aktif: bila belum, muncul
+peringatan berisi alamat proxy, panduan langkah demi langkah yang terbuka
+otomatis, dan tombol **Cek ulang**. Selama tugas berjalan, area captcha
+menampilkan cermin status: halaman dibuka → widget siap → token diterima. Setelan proxy dilakukan di browser/OS
+(Android: setelan Wi-Fi, atau Firefox `about:config`), bukan di halaman web —
+JavaScript halaman tidak diizinkan mengubah proxy browser.
+
+Jalankan `ctsolver proxy guide` untuk panduan yang sama di terminal. Status berubah menjadi
+"Halaman verifikasi sudah dimuat" ketika browser berhasil membuka halaman.
+
+Tanpa port 80, tanpa `/etc/hosts`, tanpa root.
 
 ### ctsolver start
 

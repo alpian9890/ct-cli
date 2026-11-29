@@ -1,0 +1,61 @@
+/* widget.css — kartu verifikasi untuk halaman target (iframe Opsi A & popup Opsi B) */
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  min-height: 100%;
+  background: #f4f5f7;
+  font: 14px/1.45 -apple-system, system-ui, "Segoe UI", Roboto, sans-serif;
+  color: #111318;
+}
+
+.ct-card {
+  width: 100%;
+  max-width: 420px;
+  margin: 16px auto;
+  padding: 18px 18px 14px;
+  background: #fff;
+  border-radius: 14px;
+  box-shadow: 0 6px 24px rgba(0, 0, 0, .10);
+}
+
+.ct-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+
+.ct-dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  background: #f5a623; flex: 0 0 auto;
+}
+.ct-dot.ok { background: #1e9e5a; }
+.ct-dot.err { background: #d93025; }
+
+.ct-head h1 { font-size: 15px; margin: 0; font-weight: 650; }
+
+.ct-host {
+  color: #5f6570; font-size: 12px; margin: 0 0 12px;
+  word-break: break-all;
+}
+
+.ct-prompt { font-size: 14px; font-weight: 600; margin: 0 0 10px; min-height: 20px; }
+
+.ct-widget {
+  display: flex; justify-content: center;
+  margin: 6px 0 12px; min-height: 78px;
+}
+
+.ct-row { display: flex; gap: 8px; }
+
+.ct-row button {
+  flex: 1; padding: 10px 12px; border-radius: 9px;
+  border: 1px solid #dfe3e8; background: #fff; color: #111318;
+  font: inherit; font-weight: 600; cursor: pointer;
+}
+.ct-row button:active { transform: translateY(1px); }
+
+.ct-note {
+  margin-top: 10px; font-size: 11px; color: #5f6570; text-align: center;
+}
+
+@media (max-width: 480px) {
+  .ct-card { margin: 8px auto; padding: 14px 12px 12px; border-radius: 12px; }
+  .ct-widget { min-height: 70px; }
+}

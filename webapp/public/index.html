@@ -36,12 +36,96 @@
 
   <!-- ===== Papan captcha ===== -->
   <main class="board">
+    <!-- Mode ekstensi: widget asli di iframe dashboard (Opsi A) -->
+    <div class="ext-panel" id="extPanel" hidden>
+      <div class="ext-top">
+        <span class="ext-dot" id="extDot"></span>
+        <span class="ext-title">Verifikasi</span>
+        <span class="ext-badge" id="extBadge">v2</span>
+      </div>
+      <div class="ext-host" id="extHost">&mdash;</div>
+      <div class="ext-frame-wrap" id="extFrameWrap">
+        <iframe id="extFrame" title="Verifikasi" style="width:100%;height:540px;border:0;border-radius:12px"></iframe>
+      </div>
+      <div class="ext-note" id="extNote" hidden></div>
+      <div class="ext-row">
+        <button class="btn btn-warn" id="extSkip" type="button">Lewati</button>
+        <button class="btn btn-ghost" id="extReload" type="button">Muat ulang</button>
+        <button class="btn btn-ghost" id="extFallback" type="button">Popup</button>
+      </div>
+    </div>
+
+    <!-- Verifikasi 1:1: widget asli di browser pengguna, origin asli -->
+    <div class="live-panel" id="livePanel" hidden>
+      <div class="live-top">
+        <span class="live-dot"></span>
+        <span class="live-title">Verifikasi di browser Anda</span>
+      </div>
+      <div class="live-host" id="liveHost">&mdash;</div>
+      <div class="live-actions">
+        <a class="btn btn-primary" id="liveOpen" href="#" target="ct_verify">Buka Verifikasi</a>
+        <button class="btn btn-ghost" id="liveHere" type="button">Tab ini</button>
+      </div>
+      <div class="live-help">
+        Atur proxy HTTP browser ke <b id="liveProxyAddr">127.0.0.1:8899</b> (sekali saja),
+        atau pakai URL PAC di bawah. Setelah itu tekan tombol di atas.
+      </div>
+      <div class="live-pac-row">
+        <code id="livePac">&mdash;</code>
+        <button class="btn btn-ghost" id="liveCopy" type="button">Salin</button>
+      </div>
+      <details class="live-guide" id="liveGuide">
+        <summary>Cara menyetel proxy (sekali saja)</summary>
+        <div class="lg-body">
+          <p class="lg-why">Halaman ini tidak bisa menyetel proxy browser sendiri — itu setelan
+          browser/OS, bukan halaman web. Atur di luar, satu kali.</p>
+          <p class="lg-head">Android · Chrome</p>
+          <ol>
+            <li>Setelan &rsaquo; Jaringan &amp; internet &rsaquo; Wi-Fi &rsaquo; ketuk jaringan aktif</li>
+            <li>Ubah jaringan &rsaquo; Opsi lanjutan &rsaquo; Proxy &rsaquo; <b>Manual</b></li>
+            <li>Host <code>127.0.0.1</code>, Port <code class="lg-port">8899</code> &rarr; Simpan</li>
+            <li>Buka ulang halaman verifikasi. Setelah selesai, kembalikan ke <b>Tidak ada</b>.</li>
+          </ol>
+          <p class="lg-head">Android · Firefox (hanya browser ini, permanen)</p>
+          <ol>
+            <li>Buka <code>about:config</code></li>
+            <li><code>network.proxy.type</code> = <b>1</b></li>
+            <li><code>network.proxy.http</code> = <code>127.0.0.1</code>, port <code class="lg-port">8899</code></li>
+            <li><code>network.proxy.ssl</code> = <code>127.0.0.1</code>, port <code class="lg-port">8899</code></li>
+            <li><code>network.proxy.no_proxies_on</code> = <code>localhost,127.0.0.1</code></li>
+          </ol>
+          <p class="lg-head">Desktop</p>
+          <p class="lg-mono">chrome --proxy-server="http://127.0.0.1:<span class="lg-port">8899</span>" --proxy-bypass-list="localhost;127.0.0.1"</p>
+          <p class="lg-head">PAC (HTTPS otomatis langsung)</p>
+          <p class="lg-mono"><span id="livePacInline">http://127.0.0.1:8899/proxy.pac</span></p>
+        </div>
+      </details>
+      <div class="live-status" id="liveStatus">
+        <span class="ls-dot"></span>
+        <span class="ls-text" id="liveStatusText">Memeriksa proxy&hellip;</span>
+        <button class="ls-retry" id="liveRetry" type="button">Cek ulang</button>
+      </div>
+    </div>
     <div class="prompt-wrap" id="promptWrap" hidden>
       <div class="prompt" id="prompt">—</div>
       <div class="prompt-meta" id="promptMeta"></div>
     </div>
 
     <div class="captcha-area" id="captchaArea">
+      <div class="live-mirror" id="liveMirror" hidden>
+        <div class="lm-ring" id="lmRing"></div>
+        <div class="lm-title" id="lmTitle">Captcha dirender di origin asli</div>
+        <div class="lm-host" id="lmHost">&mdash;</div>
+        <div class="lm-steps">
+          <div class="lm-step" data-step="seen"><span class="lm-dot"></span>Halaman verifikasi dibuka</div>
+          <div class="lm-step" data-step="ready"><span class="lm-dot"></span>Widget reCAPTCHA siap</div>
+          <div class="lm-step" data-step="token"><span class="lm-dot"></span>Token diterima</div>
+        </div>
+        <div class="lm-hint">Captcha tidak bisa ditanam di halaman ini (diblokir browser
+          untuk iframe pihak ketiga). Ia tampil di tab dengan origin asli &mdash;
+          gunakan tombol di atas.</div>
+      </div>
+
       <div class="empty" id="emptyState">
         <div class="empty-icon">&#9203;</div>
         <div>Menunggu tugas…</div>
@@ -54,7 +138,7 @@
     </div>
 
     <div class="answer-row" id="answerRow" hidden>
-      <div class="answer-hint" id="answerHint">Klik kotak yang diminta, lalu SUBMIT</div>
+      <div class="answer-hint" id="answerHint">Pilih kotak sesuai pertanyaan. Tombol <b>Next</b> = gambar berikutnya, <b>Verify</b> = ronde terakhir.</div>
       <div class="answer-actions">
         <button class="btn btn-ghost" id="btnReload" title="Gambar baru">&#8635; Reload</button>
         <button class="btn btn-ghost" id="btnReclick" title="Klik ulang checkbox">&#9745; Checkbox</button>
