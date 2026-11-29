@@ -268,7 +268,9 @@ async function applyTask(task) {
   await installRules(task);
 
   task.incognito = task.modePreference === 'incognito';
-  const wantsPopup = (task.modePreference && task.modePreference !== 'iframe') || task.isV3;
+  // v3 default memakai tab latar, kecuali pengguna memilih iframe secara eksplisit.
+  const wantsPopup = (task.modePreference && task.modePreference !== 'iframe')
+    || (task.isV3 && !task.forceIframe);
   if (wantsPopup) {
     if (!prev || prev.taskId !== task.taskId || prev.modePreference !== task.modePreference) {
       try {
@@ -359,6 +361,20 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return sendResponse({ ok: true });
       }
 
+      if (msg.type === 'CT_EXT_REQUEST_IFRAME') {
+        if (activeTask) {
+          const t = activeTask;
+          await serialize(async () => {
+            t.modePreference = 'iframe';
+            t.incognito = false;
+            await saveState();
+            await closeOptionB({ onlyTaskId: null, refocus: true });
+            await clearRules();
+          });
+        }
+        return sendResponse({ ok: true });
+      }
+
       if (msg.type === 'CT_EXT_REQUEST_FALLBACK') {
         if (activeTask) {
           const t = activeTask;
@@ -390,6 +406,28 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
     try { await chrome.tabs.update(dashboardTabId, { active: true }); } catch { /* abaikan */ }
   }
   // Jangan auto-skip: pengguna masih bisa membuka lagi lewat tombol Popup.
+});
+
+/**
+ * Bila tab tugas berpindah ke URL lain (redirect situs asli), tutup tab agar
+ * tugas tidak menggantung di halaman tanpa captcha.
+ */
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (tabId !== openedTabId) return;
+  const url = info.url || (tab && tab.url) || '';
+  if (!url || url === 'about:blank') return;
+  if (url.includes('__ct_ext=1')) return;
+
+  const owner = openedForTaskId;
+  serialize(async () => {
+    await closeOptionB({ refocus: true, onlyTaskId: owner });
+    await clearRules();
+  });
+  if (owner) {
+    api('/api/ext/error', {
+      taskId: owner, code: 'tab-redirected', message: url.slice(0, 200),
+    }).catch(() => {});
+  }
 });
 
 chrome.windows.onRemoved.addListener(async (windowId) => {

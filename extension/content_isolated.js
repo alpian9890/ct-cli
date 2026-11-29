@@ -3,11 +3,10 @@
  * content_isolated.js — content script pada halaman target (isolated world).
  *
  * Berjalan hanya pada URL yang mengandung __ct_ext=1.
- * Urutan kerja dibuat sinkron agar skrip situs asli tidak sempat berjalan:
- *   1. hentikan parsing (window.stop) segera,
- *   2. kosongkan dokumen (tanpa document.open yang merusak dokumen aktif),
- *   3. minta tugas aktif ke background,
- *   4. suntikkan widget_main.js (MAIN world) dan lakukan satu handshake.
+ *
+ * Konfigurasi tugas dibawa di URL (k, t, s, e, v3, a) sehingga halaman bisa
+ * dibangun SINKRON di document_start — tanpa menunggu IPC. Ini penting agar
+ * skrip/meta-refresh situs asli tidak sempat me-redirect tab.
  */
 
 (function () {
@@ -16,9 +15,9 @@
   if (window.__ctExtPageInstalled) return;
   window.__ctExtPageInstalled = true;
 
-  const urlTaskId = new URLSearchParams(location.search).get('task') || '';
+  const p = new URLSearchParams(location.search);
+  const urlTaskId = p.get('task') || '';
   const mode = window.self !== window.top ? 'iframe' : 'popup';
-  let currentTask = null;
   let rendered = false;
 
   const send = (event) => {
@@ -28,37 +27,47 @@
       });
     } catch { /* ekstensi di-reload */ }
   };
-
   const reportError = (code, message) => {
     send({ kind: 'error', taskId: urlTaskId, code, message: String(message || '') });
   };
 
-  // Catatan: JANGAN memanggil window.stop()/document.open() di document_start.
-  // Membatalkan load sedini itu membuat browser menampilkan halaman kosong.
-  // Aset situs asli sudah diblokir di layer jaringan oleh DNR (rule 102),
-  // sehingga cukup hentikan parsing tepat sebelum DOM diganti di build().
-
-  // ---- terima event dari MAIN world (widget_main.js) --------------------
+  // ---- event dari MAIN world (widget_main.js) ---------------------------
   window.addEventListener('message', (e) => {
     if (e.source !== window) return;
     const d = e.data;
     if (!d || d.source !== 'ct-ext-main') return;
-
     if (d.type === 'READY') send({ kind: 'ready', taskId: urlTaskId, mode });
     else if (d.type === 'TOKEN') send({ kind: 'token', taskId: urlTaskId, token: d.token });
     else if (d.type === 'ERROR') reportError(d.code || 'captcha-load-error', d.message);
-    else if (d.type === 'HELLO') {
-      // satu jalur handshake: balas sekali
-      if (currentTask && !rendered) {
-        rendered = true;
-        post({ type: 'RENDER', task: currentTask });
-      }
+    else if (d.type === 'HELLO' && !rendered && window.__ctTask) {
+      rendered = true;
+      post({ type: 'RENDER', task: window.__ctTask });
     }
   });
 
   const post = (msg) => window.postMessage({ source: 'ct-ext-iso', ...msg }, '*');
 
-  // 3) Minta tugas aktif
+  // ---- konfigurasi sinkron dari URL ------------------------------------
+  const siteKey = p.get('k') || '';
+  if (siteKey) {
+    const task = {
+      taskId: urlTaskId,
+      host: location.hostname,
+      siteKey,
+      type: p.get('t') || 'v2',
+      size: p.get('s') || 'normal',
+      enterprise: p.get('e') === '1',
+      isV3: p.get('v3') === '1',
+      action: p.get('a') || '',
+    };
+    window.__ctTask = task;
+    // Sinkron: hentikan parsing & ganti DOM sebelum skrip situs asli berjalan.
+    try { window.stop(); } catch { /* opsional */ }
+    build(task);
+    return;
+  }
+
+  // ---- jalur lama (bila URL tanpa konfigurasi) -------------------------
   try {
     chrome.runtime.sendMessage({ type: 'CT_EXT_GET_TASK' }, (res) => {
       void chrome.runtime.lastError;
@@ -67,7 +76,7 @@
       if (urlTaskId && task.taskId !== urlTaskId) {
         return reportError('task-mismatch', 'tugas tidak cocok dengan URL');
       }
-      currentTask = task;
+      window.__ctTask = task;
       build(task);
     });
   } catch {
@@ -77,9 +86,6 @@
   function build(task) {
     const cssUrl = chrome.runtime.getURL('widget.css');
     const mainUrl = chrome.runtime.getURL('widget_main.js');
-
-    // Hentikan parsing tepat sebelum mengganti DOM (bukan di document_start).
-    try { window.stop(); } catch { /* opsional */ }
 
     document.documentElement.innerHTML = `
 <head>
@@ -102,10 +108,12 @@
   </div>
 </body>`;
 
-    document.getElementById('ct-skip').addEventListener('click', () => {
+    const skip = document.getElementById('ct-skip');
+    if (skip) skip.addEventListener('click', () => {
       send({ kind: 'action', taskId: urlTaskId, action: 'skip' });
     });
-    document.getElementById('ct-reload').addEventListener('click', () => location.reload());
+    const reload = document.getElementById('ct-reload');
+    if (reload) reload.addEventListener('click', () => location.reload());
 
     // <script> hasil innerHTML tidak pernah dieksekusi; buat elemen baru.
     const el = document.createElement('script');
@@ -113,13 +121,12 @@
     el.onerror = () => reportError('widget-script-error', 'gagal memuat widget_main.js');
     document.body.appendChild(el);
 
-    // Jaring pengaman bila HELLO tidak pernah datang.
     setTimeout(() => {
-      if (!rendered && currentTask) {
+      if (!rendered && window.__ctTask) {
         rendered = true;
-        post({ type: 'RENDER', task: currentTask });
+        post({ type: 'RENDER', task: window.__ctTask });
       }
-    }, 500);
+    }, 400);
   }
 
   function escapeHtml(s) {

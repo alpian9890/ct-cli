@@ -411,6 +411,7 @@ class WebSession {
       isV3: e.isV3,
       action: e.action || '',
       modePreference: e.modePreference,
+      forceIframe: !!e.forceIframe,
       state: e.state,
       ready: e.ready,
     };
@@ -503,6 +504,15 @@ class WebSession {
         const t = new URL(c.page_url);
         t.searchParams.set('__ct_ext', '1');
         t.searchParams.set('task', taskId);
+        // Konfigurasi dibawa di URL agar content script bisa membangun halaman
+        // secara sinkron (tanpa menunggu IPC) dan situs asli tidak sempat
+        // me-redirect tab.
+        t.searchParams.set('k', c.site_key || '');
+        t.searchParams.set('t', type);
+        t.searchParams.set('s', info.widget || 'normal');
+        t.searchParams.set('e', type.includes('enterprise') ? '1' : '0');
+        t.searchParams.set('v3', isV3 ? '1' : '0');
+        t.searchParams.set('a', c.action || c.v3_action || '');
         return t.toString();
       })(),
       siteKey: c.site_key,
@@ -511,6 +521,8 @@ class WebSession {
       enterprise: type.includes('enterprise'),
       isV3,
       action: c.action || c.v3_action || '',
+      forceIframe: false,
+      retried: false,
       modePreference: (() => {
         try { return this.cfg().preferPopup === '1' ? 'popup' : 'iframe'; } catch { return 'iframe'; }
       })(),
@@ -545,6 +557,7 @@ class WebSession {
           }
           if (cmd.action === 'fallback') {
             this._ext.modePreference = 'popup';
+            this._ext.forceIframe = false;
             this._ext.ready = false;
             this._ext.state = 'fallback';
             this._emit();
@@ -553,6 +566,7 @@ class WebSession {
           if (cmd.action === 'incognito') {
             // Mode bersih: jendela incognito dengan storage terpisah.
             this._ext.modePreference = 'incognito';
+            this._ext.forceIframe = false;
             this._ext.ready = false;
             this._ext.state = 'fallback';
             this._ext.error = null;
@@ -561,6 +575,7 @@ class WebSession {
           }
           if (cmd.action === 'iframe-reset') {
             this._ext.modePreference = 'iframe';
+            this._ext.forceIframe = true;   // hormati pilihan pengguna utk v3
             this._ext.ready = false;
             this._emit();
             continue;
@@ -595,6 +610,17 @@ class WebSession {
           };
           const hint = HINT[cmd.code];
           if (hint) this.lastError = hint;
+
+          // Tab tugas ter-redirect ke halaman lain: coba sekali dengan tab baru.
+          if (cmd.code === 'tab-redirected' && !this._ext.retried) {
+            this._ext.retried = true;
+            this._ext.modePreference = 'popup';
+            this._ext.forceIframe = false;
+            this._ext.ready = false;
+            this._ext.state = 'fallback';
+            this._emit();
+            continue;
+          }
 
           // Error saat masih di iframe -> pindah ke Opsi B, BUKAN skip.
           if (this._ext.modePreference === 'iframe') {

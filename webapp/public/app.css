@@ -410,3 +410,17 @@ html, body {
 .ext-note { font-size: 11.5px; opacity: .75; margin: 8px 0 0; line-height: 1.5; }
 .ext-row { display: flex; gap: 8px; margin-top: 10px; }
 .ext-row .btn { flex: 1; }
+
+/* ---- pemilih mode: iframe vs tab baru ---- */
+.ext-modes { display: inline-flex; gap: 4px; margin-left: 6px; }
+.mode-btn {
+  font: inherit; font-size: 10.5px; font-weight: 600; line-height: 1;
+  padding: 4px 7px; border-radius: 7px; cursor: pointer;
+  border: 1px solid rgba(0,0,0,.14); background: transparent; color: inherit;
+  opacity: .55;
+}
+.mode-btn.on {
+  opacity: 1; border-color: #1a73e8; color: #14509e;
+  background: rgba(26,115,232,.12);
+}
+.mode-btn:active { transform: translateY(1px); }

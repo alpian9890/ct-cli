@@ -51,6 +51,13 @@
       chrome.runtime.sendMessage({ type: 'CT_EXT_REQUEST_FALLBACK' }, () => {
         void chrome.runtime.lastError;
       });
+      return;
+    }
+
+    if (d.type === 'CT_EXT_IFRAME') {
+      chrome.runtime.sendMessage({ type: 'CT_EXT_REQUEST_IFRAME' }, () => {
+        void chrome.runtime.lastError;
+      });
     }
   });
 

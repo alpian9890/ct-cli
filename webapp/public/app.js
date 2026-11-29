@@ -443,6 +443,21 @@
     if (fb) fb.addEventListener('click', () => postExt({ type: 'CT_EXT_FALLBACK' }));
     const inc = $('extIncognito');
     if (inc) inc.addEventListener('click', () => postExt({ type: 'CT_EXT_FALLBACK', incognito: true }));
+
+    document.querySelectorAll('.mode-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        if (!state || !state.ext) return;
+        const mode = btn.dataset.mode;
+        if (mode === 'iframe') {
+          postExt({ type: 'CT_EXT_IFRAME' });
+          try { await post('/api/ext/action', { type: 'iframe-reset' }); } catch { /* opsional */ }
+        } else {
+          postExt({ type: 'CT_EXT_FALLBACK' });
+          try { await post('/api/ext/action', { type: 'fallback' }); } catch { /* opsional */ }
+        }
+        renderExt();
+      });
+    });
   }
 
   /** Matikan iframe Opsi A (dipakai saat pindah ke Opsi B / tugas selesai). */
@@ -471,6 +486,10 @@
 
     $('extHost').textContent = ext.host;
     $('extBadge').textContent = ext.type + (ext.enterprise ? ' · enterprise' : '');
+    const curMode = (ext.modePreference === 'popup' || ext.modePreference === 'incognito') ? 'popup' : 'iframe';
+    document.querySelectorAll('.mode-btn').forEach((b) => {
+      b.classList.toggle('on', b.dataset.mode === curMode);
+    });
 
     const dot = $('extDot');
     dot.className = 'ext-dot' + (ext.state === 'selesai' ? ' ok' : ext.state === 'error' ? ' err' : '');
@@ -478,7 +497,7 @@
     const wrap = $('extFrameWrap');
     const note = $('extNote');
     const usePopup = ext.modePreference && ext.modePreference !== 'iframe';
-    const hiddenV3 = !!ext.isV3;
+    const hiddenV3 = !!ext.isV3 && !ext.forceIframe;
     const missing = extInstalled !== true;
 
     // Jangan pernah memuat situs asli: bila ekstensi belum ada, tampilkan
@@ -507,6 +526,8 @@
         + 'Bila tertutup, tekan "Popup" untuk membuka lagi.';
     } else if (hiddenV3) {
       note.textContent = 'reCAPTCHA v3 diselesaikan otomatis oleh ekstensi…';
+    } else if (ext.isV3) {
+      note.textContent = 'reCAPTCHA v3 dijalankan di iframe (pilihan Anda)…';
     }
 
     if (!usePopup && !hiddenV3) {
