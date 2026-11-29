@@ -159,11 +159,9 @@ class WebSession {
    * Berbeda dari skip: tugas aktif tetap diselesaikan dan dikirim.
    */
   setStopAfter(value) {
+    // Flag ini hanya berlaku untuk tugas yang sedang/berikutnya: tugas tetap
+    // dikerjakan sampai selesai, lalu berhenti. Tidak pernah men-skip.
     this.stopAfterTask = !!value;
-    // Tidak ada tugas aktif -> berhenti sekarang.
-    if (this.stopAfterTask && this.status === 'waiting') {
-      return this.stop();
-    }
     this._emit();
     return { ok: true, stopAfterTask: this.stopAfterTask };
   }
@@ -175,7 +173,12 @@ class WebSession {
     this.status = 'stopped';
     this.waitStartedAt = null;
     this.taskStartedAt = null;
+    // Jangan tinggalkan tugas lama di layar setelah berhenti.
+    this.current = null;
+    this._ext = null;
+    this._live = null;
     this.round = null;
+    this.stopAfterTask = false;
     this.command({ type: 'stop' });
     if (this._hub) {
       try { this._hub.clearTask(); } catch { /* opsional */ }
@@ -298,7 +301,13 @@ class WebSession {
       this._emit();
 
       const res = await this._solve(payload);
-      if (res.stopped || gen !== this._loopGen) break;
+      if (res.stopped || gen !== this._loopGen) {
+        this.current = null;
+        this.round = null;
+        this.taskStartedAt = null;
+        this._emit();
+        break;
+      }
       if (res.skipped) this.stats.skipped += 1;
       else if (res.ok) this.stats.submitted += 1;
 
@@ -320,6 +329,11 @@ class WebSession {
 
       this._emit();
     }
+
+    // Bersihkan sisa tampilan tugas; tidak boleh ada "tugas basi" di UI.
+    this.current = null;
+    this.round = null;
+    this.taskStartedAt = null;
 
     if (!this._stop && gen === this._loopGen) {
       this.status = 'stopped';

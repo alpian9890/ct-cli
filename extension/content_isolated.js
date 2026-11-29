@@ -115,11 +115,30 @@
     const cssUrl = chrome.runtime.getURL('widget.css');
     const mainUrl = chrome.runtime.getURL('widget_main.js');
 
+    const criticalCss = `
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;background:#f4f5f7;color:#111318;
+ font:14px/1.45 -apple-system,system-ui,"Segoe UI",Roboto,sans-serif}
+.ct-card{width:100%;max-width:420px;margin:6px auto 10px;padding:12px 12px 10px;
+ background:#fff;border-radius:14px;box-shadow:0 6px 24px rgba(0,0,0,.10)}
+.ct-head{display:flex;align-items:center;gap:8px;margin-bottom:4px}
+.ct-dot{width:8px;height:8px;border-radius:50%;background:#f5a623;flex:0 0 auto}
+.ct-dot.ok{background:#1e9e5a}.ct-dot.err{background:#d93025}
+.ct-head h1{font-size:15px;margin:0;font-weight:650}
+.ct-host{color:#5f6570;font-size:12px;margin:0 0 12px;word-break:break-all}
+.ct-prompt{font-size:14px;font-weight:600;margin:0 0 10px;min-height:20px}
+.ct-widget{display:flex;justify-content:center;margin:4px 0 10px;min-height:78px}
+.ct-row{display:flex;gap:8px}
+.ct-row button{flex:1;padding:10px 12px;border-radius:9px;border:1px solid #dfe3e8;
+ background:#fff;color:#111318;font:inherit;font-weight:600;cursor:pointer}
+.ct-note{margin-top:10px;font-size:11px;color:#5f6570;text-align:center}`;
+
     const html = `
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Verifikasi</title>
+  <style>${criticalCss}</style>
   <link rel="stylesheet" href="${cssUrl}">
 </head>
 <body>
@@ -149,6 +168,15 @@
       el.src = mainUrl;
       el.onerror = () => reportError('widget-script-error', 'gagal memuat widget_main.js');
       document.body.appendChild(el);
+
+      // Kabari dashboard: dokumen ini memuat tugas mana. Dipakai untuk
+      // mendeteksi iframe yang masih menampilkan tugas lama.
+      try {
+        window.parent.postMessage({
+          source: 'ct-ext-page', type: 'LOADED',
+          taskId: urlTaskId, host: location.hostname,
+        }, '*');
+      } catch { /* opsional */ }
 
       setTimeout(() => {
         if (!rendered && window.__ctTask) {

@@ -317,6 +317,8 @@
   let extWatchdog = null;       // timer auto-fallback iframe -> popup
   let extFrameUrl = null;
   let lastErrorSeen = null;
+  let extPageTaskId = null;     // taskId yang benar-benar termuat di iframe
+  let extHardReloaded = null;   // taskId yang sudah dipaksa reload sekali
   let liveProbe = null;     // probe tugas yang sedang diperiksa
   let proxyOk = null;       // null=belum diperiksa, true/false
 
@@ -420,6 +422,19 @@
    * jadi kita kirim PING dan menunggu balasan CT_EXT_HELLO.
    */
   function initExt() {
+    // Halaman verifikasi (iframe) melapor tugas yang benar-benar termuat.
+    window.addEventListener('message', (e) => {
+      const d = e.data;
+      if (!d || d.source !== 'ct-ext-page' || d.type !== 'LOADED') return;
+      extPageTaskId = d.taskId || null;
+      if (state && state.ext && d.taskId && d.taskId !== state.ext.taskId) {
+        // Iframe masih menampilkan tugas lama -> paksa muat ulang.
+        forceExtFrame();
+      } else {
+        renderExt();
+      }
+    });
+
     window.addEventListener('message', (e) => {
       if (e.source !== window) return;
       const d = e.data;
@@ -465,6 +480,19 @@
     const frame = $('extFrame');
     if (frame && frame.src && frame.src !== 'about:blank') frame.src = 'about:blank';
     extLastTaskKey = null;
+  }
+
+  /** Muat ulang iframe secara paksa (dokumen lama tidak boleh bertahan). */
+  function forceExtFrame() {
+    const frame = $('extFrame');
+    if (!frame || !state || !state.ext) return;
+    extLastTaskKey = null;
+    try { frame.src = 'about:blank'; } catch { /* opsional */ }
+    setTimeout(() => {
+      if (!state || !state.ext) return;
+      frame.src = state.ext.targetUrl + '&_=' + Date.now();
+      extLastTaskKey = `${state.ext.taskId}|${state.ext.targetUrl}`;
+    }, 60);
   }
 
   function postExt(msg) {
@@ -530,6 +558,7 @@
       const key = `${ext.taskId}|${ext.targetUrl}`;
       if (key !== extLastTaskKey) {
         extLastTaskKey = key;
+        extPageTaskId = null;
         extFrameUrl = ext.targetUrl + '&_=' + Date.now();
         $('extFrame').src = extFrameUrl;
       }
@@ -550,6 +579,13 @@
           if (state.ext.taskId !== tid) return;
           if (state.ext.ready) return;
           if (state.ext.modePreference !== 'iframe') return;
+          // Percobaan pertama: paksa muat ulang iframe (dokumen lama/stuck).
+          if (extHardReloaded !== tid) {
+            extHardReloaded = tid;
+            forceExtFrame();
+            toast('Memuat ulang halaman verifikasi…');
+            return;
+          }
           postExt({ type: 'CT_EXT_FALLBACK' });
           toast('Iframe belum siap — beralih ke popup');
         }, 20000);

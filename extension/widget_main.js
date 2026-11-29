@@ -222,20 +222,43 @@
         renderTimer = setInterval(() => {
           tries += 1;
           try {
-            api.render(host, {
+            const invisible = task.size === 'invisible' || task.type === 'v2-invisible';
+            const wid = api.render(host, {
               sitekey: task.siteKey,
-              size: task.size || 'normal',
+              size: invisible ? 'invisible' : (task.size || 'normal'),
               theme: 'light',
               callback: sendToken,
               'error-callback': () => {
                 setDot('err');
-                toIso({ type: 'ERROR', code: 'captcha-load-error', message: 'reCAPTCHA menolak render' });
+                toIso({
+                  type: 'ERROR', code: 'captcha-load-error',
+                  message: 'reCAPTCHA menolak render',
+                });
               },
               'expired-callback': () => setDot(''),
             });
+
             rendered = true;
             clearInterval(renderTimer);
             renderTimer = null;
+
+            // v2-invisible: render saja tidak menghasilkan token; harus execute.
+            if (invisible) {
+              try {
+                const pr = api.execute(wid);
+                if (pr && typeof pr.catch === 'function') {
+                  pr.catch((e) => toIso({
+                    type: 'ERROR', code: 'execute-error',
+                    message: String(e && e.message || e),
+                  }));
+                }
+              } catch (e) {
+                toIso({
+                  type: 'ERROR', code: 'execute-error',
+                  message: String(e && e.message || e),
+                });
+              }
+            }
           } catch (e) {
             if (tries > 60) {
               clearInterval(renderTimer);
