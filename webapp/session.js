@@ -246,6 +246,16 @@ class WebSession {
   }
 
   async _run(gen) {
+    // Prioritas worker disimpan di server; kirim sekali di awal agar tugas
+    // diprioritaskan sesuai setting (perilaku sama dengan APK /ct/priority).
+    try {
+      const pr = String((this.cfg() || {}).priority ?? '0');
+      const r = await worker.updateWorkerPriority(this.session, pr);
+      if (r.status !== 200) this.lastError = `prioritas gagal (HTTP ${r.status})`;
+    } catch (e) {
+      this.lastError = `prioritas gagal: ${e.message}`;
+    }
+
     while (!this._stop && gen === this._loopGen) {
       const cfg = this.cfg() || {};
       const delay = cfg.retryDelayMs || 3000;

@@ -80,6 +80,20 @@ Jalankan `ctsolver proxy guide` untuk panduan yang sama di terminal. Status beru
 
 Tanpa port 80, tanpa `/etc/hosts`, tanpa root.
 
+### Priority (sama seperti APK)
+
+APK ct-droid punya pemilih **Priority** 0%–100% (langkah 5%) dengan keterangan
+*"(Pays less but captchas are assigned faster)"*. Nilainya disimpan di server
+lewat `POST /ct/priority` dengan body `{ action: "SAVETEXT", uid, priority }`
+— bukan bagian dari `captcha/new`.
+
+`ctsolver` memakai kontrak yang sama:
+
+- Setting: `priority` (default `0`), bisa diubah di Settings web UI atau
+  `ctsolver setting set priority 10`.
+- Dikirim ke server saat sesi dimulai dan setiap kali diubah dari UI.
+- Perintah runtime `priority <n>` tetap tersedia di mode terminal.
+
 ### Dukungan hCaptcha
 
 Tugas `hcaptcha` / `hcaptcha-invisible` dirender oleh `js.hcaptcha.com` di

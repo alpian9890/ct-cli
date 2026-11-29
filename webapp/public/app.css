@@ -443,3 +443,7 @@ html, body {
   border-color: #1a73e8; color: #14509e; background: rgba(26,115,232,.12);
   font-weight: 700;
 }
+
+/* ---- catatan kecil di settings (teks APK) ---- */
+.row-note { margin-top: -4px; }
+.row-note .note-text { font-size: 11px; opacity: .6; line-height: 1.4; }

@@ -654,6 +654,15 @@
       $('setVibrate').checked = !!cfg.vibrate;
       $('setFuncaptcha').checked = !!cfg.includeFuncaptcha;
       $('setDark').checked = cfg.dark !== false;
+      const ps = $('setPriority');
+      if (ps && !ps.dataset.filled) {
+        let html = '';
+        for (let v = 0; v <= 100; v += 5) html += `<option value="${v}">${v}%</option>`;
+        ps.innerHTML = html;
+        ps.dataset.filled = '1';
+      }
+      if (ps) ps.value = String(cfg.priority != null ? cfg.priority : '0');
+
       const em = cfg.extMode === 'popup' ? 'popup' : 'iframe';
       document.querySelectorAll('input[name="extMode"]').forEach((r) => { r.checked = r.value === em; });
       $('setIdle').value = Math.round((cfg.idleMs || 600000) / 60000);
@@ -698,6 +707,7 @@
         includeFuncaptcha: $('setFuncaptcha').checked,
         dark: $('setDark').checked,
         extMode: (document.querySelector('input[name="extMode"]:checked') || {}).value || 'iframe',
+        priority: Number($('setPriority').value || 0),
         idleMs: Math.max(1, Number($('setIdle').value) || 10) * 60000,
         retryDelayMs: Math.max(500, Number($('setRetry').value) || 3000),
       };
