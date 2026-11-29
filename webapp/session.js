@@ -41,6 +41,7 @@ class WebSession {
     this.round = null;        // { prompt, grid, tiles[], button, isFinal, roundId }
     this.roundSeq = 0;
 
+    this.stopAfterTask = false;   // berhenti setelah tugas aktif selesai (tanpa skip)
     this.stats = { submitted: 0, skipped: 0, round: 0 };
     this.lastError = null;
 
@@ -84,6 +85,7 @@ class WebSession {
       waitStartedAt: this.waitStartedAt,
       taskStartedAt: this.taskStartedAt,
       solveMode: this.solveMode,
+      stopAfterTask: this.stopAfterTask,
       ext: this._ext ? { ...this._ext } : null,
       stats: { ...this.stats },
       lastError: this.lastError,
@@ -150,6 +152,20 @@ class WebSession {
       this._emit();
     });
     return { ok: true };
+  }
+
+  /**
+   * Berhenti meminta tugas SETELAH tugas yang sedang dikerjakan selesai.
+   * Berbeda dari skip: tugas aktif tetap diselesaikan dan dikirim.
+   */
+  setStopAfter(value) {
+    this.stopAfterTask = !!value;
+    // Tidak ada tugas aktif -> berhenti sekarang.
+    if (this.stopAfterTask && this.status === 'waiting') {
+      return this.stop();
+    }
+    this._emit();
+    return { ok: true, stopAfterTask: this.stopAfterTask };
   }
 
   stop() {
@@ -279,6 +295,19 @@ class WebSession {
       this.current = null;
       this.round = null;
       this.taskStartedAt = null;
+
+      // Tombol "Stop setelah tugas ini": tugas sudah selesai (tidak di-skip),
+      // sekarang berhenti meminta tugas baru.
+      if (this.stopAfterTask) {
+        this.stopAfterTask = false;
+        this.running = false;
+        this.status = 'stopped';
+        this.waitStartedAt = null;
+        this._stop = true;
+        this._emit();
+        break;
+      }
+
       this._emit();
     }
 
@@ -524,7 +553,12 @@ class WebSession {
       forceIframe: false,
       retried: false,
       modePreference: (() => {
-        try { return this.cfg().preferPopup === '1' ? 'popup' : 'iframe'; } catch { return 'iframe'; }
+        try {
+          const c = this.cfg();
+          if (c.extMode === 'popup') return 'popup';
+          if (c.extMode === 'iframe') return 'iframe';
+          return c.preferPopup === '1' ? 'popup' : 'iframe';
+        } catch { return 'iframe'; }
       })(),
       state: 'menunggu',
       ready: false,

@@ -42,10 +42,7 @@
         <span class="ext-dot" id="extDot"></span>
         <span class="ext-title">Verifikasi</span>
         <span class="ext-badge" id="extBadge">v2</span>
-        <span class="ext-modes" id="extModes">
-          <button type="button" class="mode-btn" data-mode="iframe" title="Kerjakan di iframe dashboard">Iframe</button>
-          <button type="button" class="mode-btn" data-mode="popup" title="Buka di tab baru">Tab baru</button>
-        </span>
+
       </div>
       <div class="ext-host" id="extHost">&mdash;</div>
       <div class="ext-frame-wrap" id="extFrameWrap">
@@ -152,6 +149,10 @@
       </div>
       <div class="selected-count" id="selectedCount"></div>
     </div>
+
+    <div class="stop-after" id="stopAfterRow" hidden>
+      <button class="btn btn-ghost" id="btnStopAfter" type="button">Stop setelah tugas ini</button>
+    </div>
   </main>
 
   <!-- ===== Kontrol bawah (Start/Stop) ===== -->
@@ -202,6 +203,14 @@
       <div class="row">
         <label class="row-label" for="setDark">Dark mode</label>
         <input type="checkbox" id="setDark" class="switch">
+      </div>
+
+      <div class="row row-stack">
+        <span class="row-label">Mode verifikasi</span>
+        <div class="seg" id="setExtMode">
+          <label><input type="radio" name="extMode" value="iframe" checked><span>Iframe</span></label>
+          <label><input type="radio" name="extMode" value="popup"><span>Tab baru</span></label>
+        </div>
       </div>
 
       <div class="row">

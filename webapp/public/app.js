@@ -207,6 +207,20 @@
       updateSelectedCount();
     }
 
+    // tombol "stop setelah tugas ini"
+    const saRow = $('stopAfterRow');
+    if (saRow) {
+      const showSa = (s.status === 'solving' || s.status === 'waiting' || s.status === 'stopped');
+      saRow.hidden = !showSa;
+      const b = $('btnStopAfter');
+      if (b) {
+        const active = !!s.stopAfterTask;
+        b.classList.toggle('on', active);
+        b.textContent = active ? '\u23F9 Akan berhenti setelah tugas ini' : '\u23F9 Stop setelah tugas ini';
+        b.disabled = s.status === 'stopped';
+      }
+    }
+
     // empty state
     const showEmpty = !cur;
     $('emptyState').hidden = !showEmpty;
@@ -444,20 +458,6 @@
     const inc = $('extIncognito');
     if (inc) inc.addEventListener('click', () => postExt({ type: 'CT_EXT_FALLBACK', incognito: true }));
 
-    document.querySelectorAll('.mode-btn').forEach((btn) => {
-      btn.addEventListener('click', async () => {
-        if (!state || !state.ext) return;
-        const mode = btn.dataset.mode;
-        if (mode === 'iframe') {
-          postExt({ type: 'CT_EXT_IFRAME' });
-          try { await post('/api/ext/action', { type: 'iframe-reset' }); } catch { /* opsional */ }
-        } else {
-          postExt({ type: 'CT_EXT_FALLBACK' });
-          try { await post('/api/ext/action', { type: 'fallback' }); } catch { /* opsional */ }
-        }
-        renderExt();
-      });
-    });
   }
 
   /** Matikan iframe Opsi A (dipakai saat pindah ke Opsi B / tugas selesai). */
@@ -486,10 +486,6 @@
 
     $('extHost').textContent = ext.host;
     $('extBadge').textContent = ext.type + (ext.enterprise ? ' · enterprise' : '');
-    const curMode = (ext.modePreference === 'popup' || ext.modePreference === 'incognito') ? 'popup' : 'iframe';
-    document.querySelectorAll('.mode-btn').forEach((b) => {
-      b.classList.toggle('on', b.dataset.mode === curMode);
-    });
 
     const dot = $('extDot');
     dot.className = 'ext-dot' + (ext.state === 'selesai' ? ' ok' : ext.state === 'error' ? ' err' : '');
@@ -658,6 +654,8 @@
       $('setVibrate').checked = !!cfg.vibrate;
       $('setFuncaptcha').checked = !!cfg.includeFuncaptcha;
       $('setDark').checked = cfg.dark !== false;
+      const em = cfg.extMode === 'popup' ? 'popup' : 'iframe';
+      document.querySelectorAll('input[name="extMode"]').forEach((r) => { r.checked = r.value === em; });
       $('setIdle').value = Math.round((cfg.idleMs || 600000) / 60000);
       $('setRetry').value = cfg.retryDelayMs || 3000;
 
@@ -699,6 +697,7 @@
         vibrate: $('setVibrate').checked,
         includeFuncaptcha: $('setFuncaptcha').checked,
         dark: $('setDark').checked,
+        extMode: (document.querySelector('input[name="extMode"]:checked') || {}).value || 'iframe',
         idleMs: Math.max(1, Number($('setIdle').value) || 10) * 60000,
         retryDelayMs: Math.max(500, Number($('setRetry').value) || 3000),
       };
@@ -732,6 +731,14 @@
     $('btnSettingsClose2').addEventListener('click', closeSettings);
     $('btnSettingsSave').addEventListener('click', saveSettings);
     $('btnLogout').addEventListener('click', onLogout);
+    $('btnStopAfter').addEventListener('click', async () => {
+      const on = !(state && state.stopAfterTask);
+      try {
+        await post('/api/stop-after', { value: on });
+        toast(on ? 'Akan berhenti setelah tugas ini selesai' : 'Batal berhenti otomatis');
+      } catch (e) { toast(e.message); }
+      await poll();
+    });
 
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') closeSettings();

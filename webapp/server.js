@@ -159,6 +159,10 @@ async function startServer({ web, port = 8080, host = '127.0.0.1', allowBump = t
       if (u.pathname === '/api/start') {
         return json(web.start());
       }
+      if (u.pathname === '/api/stop-after' && req.method === 'POST') {
+        const b = await readBody();
+        return json(web.setStopAfter ? web.setStopAfter(b.value) : { ok: false });
+      }
       if (u.pathname === '/api/stop') {
         return json(web.stop());
       }
