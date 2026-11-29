@@ -504,6 +504,16 @@ class WebSession {
     const isV3 = type === 'v3' || type === 'v3-enterprise';
     const taskId = require('crypto').randomBytes(6).toString('hex');
 
+    // Mode awal dari Settings. Jika 'iframe', v3 juga dikerjakan di iframe
+    // (forceIframe), bukan dipaksa membuka tab.
+    let modeAwal = 'iframe';
+    try {
+      const c0 = this.cfg();
+      if (c0.extMode === 'popup') modeAwal = 'popup';
+      else if (c0.extMode === 'iframe') modeAwal = 'iframe';
+      else modeAwal = c0.preferPopup === '1' ? 'popup' : 'iframe';
+    } catch { /* pakai default */ }
+
     // Pra-cek DNS: domain mati (NXDOMAIN) tidak mungkin dikerjakan dan akan
     // memunculkan DNS_PROBE_FINISHED_NXDOMAIN di browser. Lewati lebih awal.
     try {
@@ -550,16 +560,9 @@ class WebSession {
       enterprise: type.includes('enterprise'),
       isV3,
       action: c.action || c.v3_action || '',
-      forceIframe: false,
+      forceIframe: modeAwal === 'iframe',
       retried: false,
-      modePreference: (() => {
-        try {
-          const c = this.cfg();
-          if (c.extMode === 'popup') return 'popup';
-          if (c.extMode === 'iframe') return 'iframe';
-          return c.preferPopup === '1' ? 'popup' : 'iframe';
-        } catch { return 'iframe'; }
-      })(),
+      modePreference: modeAwal,
       state: 'menunggu',
       ready: false,
       error: null,

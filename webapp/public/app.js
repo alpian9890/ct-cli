@@ -143,7 +143,7 @@
     // cermin status verifikasi: area captcha tidak kosong
     const mirror = $('liveMirror');
     if (mirror) {
-      if (isExtMode) { mirror.hidden = true; return; }
+      if (isExtMode) { mirror.hidden = true; }
       mirror.hidden = !live;
       if (live) {
         $('lmHost').textContent = live.host;
