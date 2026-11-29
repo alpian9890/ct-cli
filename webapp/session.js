@@ -473,6 +473,23 @@ class WebSession {
     const isV3 = type === 'v3' || type === 'v3-enterprise';
     const taskId = require('crypto').randomBytes(6).toString('hex');
 
+    // Pra-cek DNS: domain mati (NXDOMAIN) tidak mungkin dikerjakan dan akan
+    // memunculkan DNS_PROBE_FINISHED_NXDOMAIN di browser. Lewati lebih awal.
+    try {
+      await Promise.race([
+        require('dns').promises.lookup(u.hostname),
+        new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })), 2500)),
+      ]);
+    } catch (e) {
+      const definitive = e && (e.code === 'ENOTFOUND' || e.code === 'EAI_NONAME');
+      if (definitive) {
+        this.lastError = `domain ${u.hostname} tidak ditemukan (NXDOMAIN)`;
+        await worker.captchaSkipped(this.session, c);
+        return { skipped: true };
+      }
+      // Gangguan DNS sementara: biarkan browser mencoba.
+    }
+
     this._ext = {
       taskId,
       pageUrl: c.page_url,
@@ -550,6 +567,21 @@ class WebSession {
 
         if (cmd.type === 'ext_error' && cmd.taskId === taskId) {
           this.lastError = `${cmd.code}: ${cmd.message || ''}`.trim();
+
+          // Error navigasi fatal: halaman target memang tidak bisa dimuat
+          // (mis. DNS_PROBE_FINISHED_NXDOMAIN). Tidak ada captcha untuk
+          // dikerjakan, jadi tugas dilewati dengan alasan yang jelas.
+          const FATAL = [
+            'net::ERR_NAME_NOT_RESOLVED', 'net::ERR_NAME_RESOLUTION_FAILED',
+            'net::ERR_CONNECTION_REFUSED', 'net::ERR_CONNECTION_TIMED_OUT',
+            'net::ERR_ADDRESS_UNREACHABLE', 'net::ERR_INTERNET_DISCONNECTED',
+            'net::ERR_CONNECTION_RESET', 'net::ERR_CONNECTION_CLOSED',
+          ];
+          if (FATAL.some((f) => String(cmd.message || '').includes(f))) {
+            this.lastError = 'domain target tidak dapat diakses (NXDOMAIN)';
+            await worker.captchaSkipped(this.session, c);
+            return { skipped: true };
+          }
 
           // Petunjuk yang bisa ditindaklanjuti pengguna.
           const HINT = {

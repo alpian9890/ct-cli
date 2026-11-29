@@ -5,8 +5,7 @@
  * Berjalan hanya pada URL yang mengandung __ct_ext=1.
  * Urutan kerja dibuat sinkron agar skrip situs asli tidak sempat berjalan:
  *   1. hentikan parsing (window.stop) segera,
- *   2. ganti seluruh dokumen (document.open/write/close) — ini juga membuang
- *      listener/DOM situs asli,
+ *   2. kosongkan dokumen (tanpa document.open yang merusak dokumen aktif),
  *   3. minta tugas aktif ke background,
  *   4. suntikkan widget_main.js (MAIN world) dan lakukan satu handshake.
  */
@@ -34,15 +33,10 @@
     send({ kind: 'error', taskId: urlTaskId, code, message: String(message || '') });
   };
 
-  // 1) Hentikan situs asli SEKARANG, sebelum IPC apa pun.
-  try { window.stop(); } catch { /* opsional */ }
-  try {
-    document.open();
-    document.write('<!doctype html><html><head><meta charset="utf-8">'
-      + '<meta name="viewport" content="width=device-width,initial-scale=1"></head>'
-      + '<body></body></html>');
-    document.close();
-  } catch { /* bila diblokir, lanjutkan dengan penggantian DOM biasa */ }
+  // Catatan: JANGAN memanggil window.stop()/document.open() di document_start.
+  // Membatalkan load sedini itu membuat browser menampilkan halaman kosong.
+  // Aset situs asli sudah diblokir di layer jaringan oleh DNR (rule 102),
+  // sehingga cukup hentikan parsing tepat sebelum DOM diganti di build().
 
   // ---- terima event dari MAIN world (widget_main.js) --------------------
   window.addEventListener('message', (e) => {
@@ -84,12 +78,17 @@
     const cssUrl = chrome.runtime.getURL('widget.css');
     const mainUrl = chrome.runtime.getURL('widget_main.js');
 
-    document.documentElement.setAttribute('data-ct', 'page');
-    document.head.innerHTML = '<meta charset="utf-8">'
-      + '<meta name="viewport" content="width=device-width,initial-scale=1">'
-      + '<title>Verifikasi</title>'
-      + `<link rel="stylesheet" href="${cssUrl}">`;
-    document.body.innerHTML = `
+    // Hentikan parsing tepat sebelum mengganti DOM (bukan di document_start).
+    try { window.stop(); } catch { /* opsional */ }
+
+    document.documentElement.innerHTML = `
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Verifikasi</title>
+  <link rel="stylesheet" href="${cssUrl}">
+</head>
+<body>
   <div class="ct-card">
     <div class="ct-head"><span class="ct-dot" id="ct-dot"></span><h1>Verifikasi</h1></div>
     <p class="ct-host">${escapeHtml(task.host || '')}</p>
@@ -100,7 +99,8 @@
       <button id="ct-reload" type="button">Muat ulang</button>
     </div>
     <div class="ct-note">Selesaikan verifikasi di atas — hasil terkirim otomatis.</div>
-  </div>`;
+  </div>
+</body>`;
 
     document.getElementById('ct-skip').addEventListener('click', () => {
       send({ kind: 'action', taskId: urlTaskId, action: 'skip' });
