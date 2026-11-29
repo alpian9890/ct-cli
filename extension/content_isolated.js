@@ -61,8 +61,7 @@
       action: p.get('a') || '',
     };
     window.__ctTask = task;
-    // Sinkron: hentikan parsing & ganti DOM sebelum skrip situs asli berjalan.
-    try { window.stop(); } catch { /* opsional */ }
+    // DOM dipasang lebih dulu, parsing dihentikan setelahnya (lihat commitDom).
     build(task);
     return;
   }
@@ -83,11 +82,40 @@
     reportError('extension-error', 'tidak bisa menghubungi ekstensi');
   }
 
+  /**
+   * Pasang DOM kartu dengan aman.
+   * Di subframe pada document_start, documentElement kadang belum ada dan
+   * window.stop() bisa membatalkan dokumen -> hasilnya halaman putih.
+   * Karena itu: pasang DOM DULU, baru hentikan parsing, lalu verifikasi.
+   */
+  function commitDom(html, done) {
+    const apply = () => {
+      try {
+        if (!document.documentElement) return false;
+        document.documentElement.innerHTML = html;
+        try { window.stop(); } catch { /* opsional */ }
+        return !!document.querySelector('.ct-card');
+      } catch { return false; }
+    };
+
+    if (apply()) return done();
+
+    let n = 0;
+    const timer = setInterval(() => {
+      n += 1;
+      if (apply()) { clearInterval(timer); return done(); }
+      if (n >= 30) {
+        clearInterval(timer);
+        reportError('render-dom-error', 'gagal memasang kartu verifikasi');
+      }
+    }, 40);
+  }
+
   function build(task) {
     const cssUrl = chrome.runtime.getURL('widget.css');
     const mainUrl = chrome.runtime.getURL('widget_main.js');
 
-    document.documentElement.innerHTML = `
+    const html = `
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -108,25 +136,27 @@
   </div>
 </body>`;
 
-    const skip = document.getElementById('ct-skip');
-    if (skip) skip.addEventListener('click', () => {
-      send({ kind: 'action', taskId: urlTaskId, action: 'skip' });
+    commitDom(html, () => {
+      const skip = document.getElementById('ct-skip');
+      if (skip) skip.addEventListener('click', () => {
+        send({ kind: 'action', taskId: urlTaskId, action: 'skip' });
+      });
+      const reload = document.getElementById('ct-reload');
+      if (reload) reload.addEventListener('click', () => location.reload());
+
+      // <script> hasil innerHTML tidak pernah dieksekusi; buat elemen baru.
+      const el = document.createElement('script');
+      el.src = mainUrl;
+      el.onerror = () => reportError('widget-script-error', 'gagal memuat widget_main.js');
+      document.body.appendChild(el);
+
+      setTimeout(() => {
+        if (!rendered && window.__ctTask) {
+          rendered = true;
+          post({ type: 'RENDER', task: window.__ctTask });
+        }
+      }, 400);
     });
-    const reload = document.getElementById('ct-reload');
-    if (reload) reload.addEventListener('click', () => location.reload());
-
-    // <script> hasil innerHTML tidak pernah dieksekusi; buat elemen baru.
-    const el = document.createElement('script');
-    el.src = mainUrl;
-    el.onerror = () => reportError('widget-script-error', 'gagal memuat widget_main.js');
-    document.body.appendChild(el);
-
-    setTimeout(() => {
-      if (!rendered && window.__ctTask) {
-        rendered = true;
-        post({ type: 'RENDER', task: window.__ctTask });
-      }
-    }, 400);
   }
 
   function escapeHtml(s) {

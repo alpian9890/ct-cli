@@ -80,6 +80,13 @@ Jalankan `ctsolver proxy guide` untuk panduan yang sama di terminal. Status beru
 
 Tanpa port 80, tanpa `/etc/hosts`, tanpa root.
 
+### Dukungan hCaptcha
+
+Tugas `hcaptcha` / `hcaptcha-invisible` dirender oleh `js.hcaptcha.com` di
+ekstensi (bukan reCAPTCHA). Token dikirim sebagai
+`response___respkey___:<respkey>` dan dipecah oleh server menjadi field
+`response` + `hcaptchaRespKey`, persis seperti aplikasi Android.
+
 ### Mode bersih (incognito) & diagnosa penolakan reCAPTCHA
 
 Uji lapangan menunjukkan penolakan reCAPTCHA ("sending automated queries" atau

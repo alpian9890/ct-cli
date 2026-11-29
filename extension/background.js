@@ -106,6 +106,8 @@ async function installRules(task) {
               'google.com', 'www.google.com',
               'gstatic.com', 'www.gstatic.com',
               'recaptcha.net', 'www.recaptcha.net',
+              'hcaptcha.com', 'js.hcaptcha.com', 'newassets.hcaptcha.com',
+              'imgs.hcaptcha.com', 'assets.hcaptcha.com',
               '127.0.0.1', 'localhost',
             ],
             resourceTypes: ['script', 'stylesheet', 'image', 'font', 'media',

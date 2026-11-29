@@ -88,10 +88,86 @@
     document.head.appendChild(s);
   }
 
+  function isHcaptcha(t) {
+    return !!(t && (t.type === 'hcaptcha' || t.type === 'hcaptcha-invisible'));
+  }
+
   function start() {
     if (!task) return;
-    if (task.isV3) startV3();
+    if (isHcaptcha(task)) startHcaptcha();
+    else if (task.isV3) startV3();
     else startV2();
+  }
+
+  // ------------------------------------------------------------- hCaptcha --
+  function loadHcaptchaApi(cb) {
+    document.querySelectorAll('script[data-ct-hcaptcha]').forEach((s) => s.remove());
+    const s = document.createElement('script');
+    s.setAttribute('data-ct-hcaptcha', '1');
+    s.src = 'https://js.hcaptcha.com/1/api.js?render=explicit&hl=en';
+    s.async = true;
+    s.defer = true;
+    s.onload = () => { log('hcaptcha-script-onload'); cb(true); };
+    s.onerror = s.onabort = () => { log('hcaptcha-script-error'); cb(false); };
+    document.head.appendChild(s);
+  }
+
+  function startHcaptcha() {
+    setPrompt('Selesaikan verifikasi di bawah ini.');
+    loadHcaptchaApi((ok) => {
+      if (!ok) {
+        toIso({ type: 'ERROR', code: 'script-blocked', message: 'js.hcaptcha.com gagal dimuat' });
+        return;
+      }
+      let n = 0;
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = setInterval(() => {
+        n += 1;
+        if (window.hcaptcha && typeof window.hcaptcha.render === 'function') {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          const host = targetEl();
+          if (!host) return;
+          host.innerHTML = '';
+          const invisible = task.type === 'hcaptcha-invisible' || task.size === 'invisible';
+          try {
+            const id = window.hcaptcha.render(host, {
+              sitekey: task.siteKey,
+              theme: 'light',
+              size: invisible ? 'invisible' : 'normal',
+              callback: (tk) => {
+                // CT mengharapkan "response___respkey___:<respkey>" untuk hCaptcha.
+                let out = tk;
+                try {
+                  const rk = window.hcaptcha.getRespKey(id);
+                  if (rk) out = `${tk}___respkey___:${rk}`;
+                } catch { /* opsional */ }
+                sendToken(out);
+              },
+              'error-callback': (e) => toIso({
+                type: 'ERROR', code: 'hcaptcha-error', message: String(e || ''),
+              }),
+              'expired-callback': () => setDot(''),
+            });
+            rendered = true;
+            if (invisible) {
+              try { window.hcaptcha.execute(id); } catch { /* opsional */ }
+            }
+          } catch (e) {
+            toIso({
+              type: 'ERROR', code: 'hcaptcha-render-error',
+              message: String(e && e.message || e),
+            });
+          }
+          return;
+        }
+        if (n > 120) {
+          clearInterval(pollTimer);
+          pollTimer = null;
+          toIso({ type: 'ERROR', code: 'script-blocked', message: 'hcaptcha tidak siap' });
+        }
+      }, 250);
+    });
   }
 
   /** Tunggu API siap; `need` adalah nama metode yang harus sudah ada. */

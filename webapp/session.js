@@ -751,7 +751,20 @@ class WebSession {
   }
 
   async _submit(c, token) {
-    const resp = await worker.captchaResponse(this.session, { ...c, type: this.currentType }, token);
+    // hCaptcha: token berbentuk "response___respkey___:<respkey>".
+    let response = token;
+    let hcaptchaRespKey = '';
+    const sep = '___respkey___:';
+    if (typeof token === 'string' && token.includes(sep)) {
+      const parts = token.split(sep);
+      response = parts[0];
+      hcaptchaRespKey = parts[1] || '';
+    }
+    const resp = await worker.captchaResponse(
+      this.session,
+      { ...c, type: this.currentType, ...(hcaptchaRespKey ? { hcaptchaRespKey } : {}) },
+      response,
+    );
     if (resp.status === 200) {
       this.lastError = null;
     } else {
