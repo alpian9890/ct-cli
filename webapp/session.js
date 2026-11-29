@@ -399,6 +399,7 @@ class WebSession {
     const e = this._ext;
     return {
       taskId: e.taskId,
+      seq: e.seq,
       pageUrl: e.pageUrl,
       host: e.host,
       bareHost: e.bareHost,
@@ -492,6 +493,7 @@ class WebSession {
 
     this._ext = {
       taskId,
+      seq: this.stats.round,
       pageUrl: c.page_url,
       host: u.hostname,
       bareHost: u.hostname.replace(/^www\./, ''),

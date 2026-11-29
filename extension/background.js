@@ -24,6 +24,18 @@ let activeTask = null;
 let dashboardTabId = null;
 let openedWindowId = null;
 let openedTabId = null;
+let openedForTaskId = null;   // tugas pemilik tab/jendela yang sedang terbuka
+let openedMode = null;        // 'popup' | 'tab' | 'v3' | 'incognito'
+let lastSeq = 0;              // urutan tugas; abaikan update yang lebih lama
+
+// Antrean: semua transisi tugas dijalankan berurutan agar tidak ada balapan
+// antara "tutup tab tugas lama" dan "buka tab tugas baru".
+let queue = Promise.resolve();
+function serialize(fn) {
+  const next = queue.then(fn, fn);
+  queue = next.catch(() => {});
+  return next;
+}
 let fallbackPoll = null;
 
 // ---------------------------------------------------------------- storage
@@ -130,7 +142,7 @@ async function incognitoAllowed() {
 }
 
 async function openOptionB(task) {
-  await closeOptionB();
+  await closeOptionB({ onlyTaskId: null });   // tutup sisa tab tugas lain
 
   // Mode bersih: jendela incognito (profil/storage terpisah). Berguna saat
   // profil normal punya cookie/blocker yang membuat reCAPTCHA menolak.
@@ -143,6 +155,8 @@ async function openOptionB(task) {
       focused: true, incognito: true,
     });
     openedWindowId = win.id;
+    openedForTaskId = task.taskId;
+    openedMode = 'incognito';
     return { mode: 'incognito' };
   }
 
@@ -150,6 +164,8 @@ async function openOptionB(task) {
   if (task.isV3) {
     const tab = await chrome.tabs.create({ url: task.targetUrl, active: false });
     openedTabId = tab.id;
+    openedForTaskId = task.taskId;
+    openedMode = 'v3';
     return { mode: 'tab' };
   }
 
@@ -159,15 +175,28 @@ async function openOptionB(task) {
         url: task.targetUrl, type: 'popup', width: 430, height: 660, focused: true,
       });
       openedWindowId = win.id;
+      openedForTaskId = task.taskId;
+      openedMode = 'popup';
       return { mode: 'popup' };
     } catch { /* lanjut ke tab */ }
   }
   const tab = await chrome.tabs.create({ url: task.targetUrl, active: true });
   openedTabId = tab.id;
+  openedForTaskId = task.taskId;
+  openedMode = 'tab';
   return { mode: 'tab' };
 }
 
-async function closeOptionB({ refocus = true } = {}) {
+/**
+ * Tutup jendela/tab Opsi B.
+ * @param {{refocus?:boolean, onlyTaskId?:string|null}} o
+ *   onlyTaskId: bila diisi, hanya ditutup kalau tab itu milik tugas tersebut.
+ */
+async function closeOptionB({ refocus = true, onlyTaskId = undefined } = {}) {
+  const owned = openedForTaskId;
+  if (onlyTaskId !== undefined && onlyTaskId !== null && owned !== onlyTaskId) return;
+
+  const wasBackground = openedMode === 'v3';
   if (openedWindowId != null) {
     try { await chrome.windows.remove(openedWindowId); } catch { /* abaikan */ }
     openedWindowId = null;
@@ -175,9 +204,13 @@ async function closeOptionB({ refocus = true } = {}) {
   if (openedTabId != null) {
     try { await chrome.tabs.remove(openedTabId); } catch { /* abaikan */ }
     openedTabId = null;
-    if (refocus && dashboardTabId != null) {
-      try { await chrome.tabs.update(dashboardTabId, { active: true }); } catch { /* abaikan */ }
-    }
+  }
+  openedForTaskId = null;
+  openedMode = null;
+
+  // Tab latar (v3) tidak boleh merebut fokus pengguna.
+  if (refocus && !wasBackground && dashboardTabId != null) {
+    try { await chrome.tabs.update(dashboardTabId, { active: true }); } catch { /* abaikan */ }
   }
 }
 
@@ -214,6 +247,11 @@ function startFallbackPoll(taskId) {
 }
 
 async function applyTask(task) {
+  // Tolak update kedaluwarsa (urutan pesan bisa terbalik saat tab throttled).
+  if (task && typeof task.seq === 'number') {
+    if (task.seq < lastSeq) return;
+    lastSeq = task.seq;
+  }
   if (!task) {
     stopFallbackPoll();
     await closeOptionB({ refocus: true });
@@ -265,7 +303,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       if (msg.type === 'CT_EXT_TASK_UPDATE') {
         if (sender && sender.tab && sender.tab.id != null) dashboardTabId = sender.tab.id;
-        await applyTask(msg.task || null);
+        await serialize(() => applyTask(msg.task || null));
         return sendResponse({ ok: true });
       }
 
@@ -285,38 +323,53 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           }
           await api('/api/ext/ready', { taskId, mode: ev.mode || 'iframe' });
         } else if (ev.kind === 'token') {
-          try {
-            await api('/api/ext/token', { taskId, token: ev.token });
-          } finally {
+          // Penting: tutup tab tugas ini DULU, baru laporkan token.
+          // POST /api/ext/token memicu tugas berikutnya di backend; kalau tab
+          // lama masih terbuka saat itu, tab-tab v3 akan menumpuk.
+          await serialize(async () => {
             stopFallbackPoll();
-            await closeOptionB({ refocus: true });
+            await closeOptionB({ refocus: true, onlyTaskId: taskId });
             await clearRules();
+          });
+
+          let lastErr = null;
+          for (let i = 0; i < 3; i++) {
+            try { await api('/api/ext/token', { taskId, token: ev.token }); lastErr = null; break; }
+            catch (e) { lastErr = e; await new Promise((r) => setTimeout(r, 400)); }
+          }
+          if (lastErr) {
+            await api('/api/ext/error', {
+              taskId, code: 'token-post-failed', message: lastErr.message,
+            }).catch(() => {});
           }
         } else if (ev.kind === 'error') {
           await api('/api/ext/error', {
             taskId, code: ev.code || 'error', message: ev.message || '',
           }).catch(() => {});
         } else if (ev.kind === 'action') {
-          try {
-            await api('/api/ext/action', { taskId, type: ev.action });
-          } finally {
-            if (ev.action === 'skip') {
+          if (ev.action === 'skip') {
+            await serialize(async () => {
               stopFallbackPoll();
-              await closeOptionB({ refocus: true });
+              await closeOptionB({ refocus: true, onlyTaskId: taskId });
               await clearRules();
-            }
+            });
           }
+          await api('/api/ext/action', { taskId, type: ev.action });
         }
         return sendResponse({ ok: true });
       }
 
       if (msg.type === 'CT_EXT_REQUEST_FALLBACK') {
         if (activeTask) {
-          activeTask.modePreference = msg.incognito ? 'incognito' : 'popup';
-          activeTask.incognito = !!msg.incognito;
-          await saveState();
-          await openOptionB(activeTask);
-          await api('/api/ext/action', { taskId: activeTask.taskId, type: 'fallback' }).catch(() => {});
+          const t = activeTask;
+          await serialize(async () => {
+            t.modePreference = msg.incognito ? 'incognito' : 'popup';
+            t.incognito = !!msg.incognito;
+            await saveState();
+            await closeOptionB({ onlyTaskId: null });
+            await openOptionB(t);
+          });
+          await api('/api/ext/action', { taskId: t.taskId, type: 'fallback' }).catch(() => {});
         }
         return sendResponse({ ok: true });
       }
