@@ -80,6 +80,24 @@ Jalankan `ctsolver proxy guide` untuk panduan yang sama di terminal. Status beru
 
 Tanpa port 80, tanpa `/etc/hosts`, tanpa root.
 
+### Mode bersih (incognito) & diagnosa penolakan reCAPTCHA
+
+Uji lapangan menunjukkan penolakan reCAPTCHA ("sending automated queries" atau
+challenge yang tak kunjung selesai) **bukan** karena IP atau user-agent: pada
+perangkat dan IP yang sama, jendela privat Vivaldi dan Kiwi Browser berhasil,
+sedangkan profil normal Vivaldi gagal. Artinya keadaan profil (cookie Google,
+tracker/ad blocker bawaan) yang menentukan.
+
+Karena itu dashboard menyediakan tombol **Bersih**:
+
+- Membuka verifikasi di **jendela Incognito** dengan storage terpisah.
+- Syarat: `chrome://extensions` → Details ekstensi → **Allow in Incognito**.
+- Bila `api.js` diblokir (google.com dan recaptcha.net gagal dimuat), ekstensi
+  melaporkan `script-blocked` dan dashboard menyarankan memeriksa Shield /
+  tracker blocker untuk domain Google.
+
+Tombol **Popup** tetap membuka jendela/tab biasa (Opsi B) pada profil saat ini.
+
 ### ctsolver start
 
 Meniru tombol Start di aplikasi:

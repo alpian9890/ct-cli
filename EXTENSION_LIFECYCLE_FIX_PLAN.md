@@ -48,24 +48,35 @@ Ada **4 penyebab teknis** yang membuat widget di dalam iframe tampak terklik/ter
 
 ---
 
-### Masalah C — Muncul *"Your computer or network may be sending automated queries"* Sebelum Memilih Gambar
-*(Koreksi penting: karena gejala ini **sudah muncul bahkan sebelum mode ekstensi ditambahkan** — termasuk di mode proxy lama yang memakai tab top-level tanpa iframe — maka **iframe `localhost` BUKAN akar penyebab utamanya**.)*
+### Masalah C — *"Your computer or network may be sending automated queries"* (Terkonfirmasi Masalah Reputasi IP)
+*(Terkonfirmasi dari uji coba Anda langsung di `https://www.google.com/recaptcha/api2/demo` tanpa `ctsolver`: pada IP yang sama masalah tetap muncul, sedangkan pada perangkat dengan IP berbeda demo berhasil lancar tanpa masalah. Artinya akar penyebab utamanya **bukan** bug ekstensi/iframe, melainkan **IP yang sedang dipakai sudah ter-flag oleh Google**.)*
 
-Pesan *"Your computer or network may be sending automated queries"* berasal dari **Google reCAPTCHA BotGuard** di level **reputasi IP / profil browser / riwayat headless** sebelum interaksi gambar dimulai:
+Faktor yang mempercepat IP ter-flag serta hal di `ct-cli` yang tetap perlu dijaga agar IP bersih tidak ikut tercemar:
 
-1. **Pencemaran Reputasi IP oleh Chrome Headless Sebelumnya (`browser.js` + `captcha.js` + `localmode.js` lama):**
-   - Sebelum mode ekstensi dibuat, `ctsolver start` (CLI) maupun `ctsolver start --local` menjalankan `chrome-headless-shell` (`--headless`, profil sementara di `browser.js:235` yang selalu dihapus, `--remote-debugging-port`, plus `autoClick` lewat CDP di `captcha.js`).
-   - Saat Google mendeteksi eksekusi headless/CDP tersebut (mis. di tugas `v3` atau CLI `v2`), **IP publik yang dipakai langsung ditandai (flagged/throttled)** oleh Google.
-   - Begitu IP sudah ditandai, membuka reCAPTCHA secara manual di browser biasa (baik mode proxy maupun mode ekstensi) tetap langsung terkena *"automated queries"* pada klik pertama.
+1. **Riwayat Pengujian Berulang & Chrome Headless Sebelumnya (`browser.js` + `captcha.js` + `localmode.js` lama):**
+   - Banyaknya uji coba captcha berturut-turut pada IP yang sama ditambah pemakaian `chrome-headless-shell` sebelumnya (`--headless`, profil sementara di `browser.js:235`, `--remote-debugging-port`, serta `autoClick` CDP di `captcha.js`) cepat memicu flag BotGuard Google pada IP publik.
+2. **Faktor Sekunder di Kode `ct-cli` yang Tetap Perlu Dirapikan (Mencegah Spam Request ke Google):**
+   - Bug **Masalah A** (auto-skip cepat) dan **Masalah B** (double-render) bisa menembak `api.js` / `anchor` berulang kali dalam waktu singkat pada IP yang sama.
+   - Mode proxy lama (`lib/liveproxy.js:383`) memaksa `http://` (bukan `https://`), dan pada Opsi A nested iframe `localhost` memiliki *Third-Party Storage Partitioning* yang membuat kepercayaan awal lebih rendah dibanding top-level tab (Opsi B) apabila IP mulai sensitif.
 
-2. **Faktor Jaringan / IP & Profil Browser:**
-   - **IP Jaringan:** IP VPS/datacenter, VPN, proxy bersama, atau IP CGNAT operator seluler yang padat/pernah dipakai worker lain sering langsung mendapat blokir ini dari Google.
-   - **Profil / Lingkungan Browser:** Profil kosong tanpa sesi Google, mode Incognito, atau ekstensi pemblokir tracker/cookie agresif memperburuk skor awal saat IP sedang sensitif.
+---
 
-3. **Faktor Sekunder di Kode `ct-cli` (Memperberat bila IP Sudah Sensitif):**
-   - **Mode proxy lama (`lib/liveproxy.js:383`) selalu memaksa `http://`** (bukan `https://`) sehingga halaman verifikasi tidak berjalan di *Secure Context*.
-   - **Spam request akibat bug Masalah A & B:** Auto-skip cepat (`navigation-error`) + potensi double-render `api.js` menembak Google berulang dalam waktu singkat.
-   - **Nested iframe `localhost` (khusus Opsi A):** Walau bukan penyebab awal masalah, *Third-Party Storage Partitioning* di iframe `localhost` dapat mengurangi kepercayaan cookie Google jika dibandingkan tab top-level (Opsi B).
+### Masalah D — `reCAPTCHA v3` Tidak Pernah Terselesaikan (`Solved`) di Mode Web UI
+Dari penelusuran kode, `reCAPTCHA v3` / `v3-enterprise` **memang tidak pernah bisa terselesaikan** baik di mode ekstensi saat ini maupun di mode headless sebelumnya karena bug konkret berikut:
+
+1. **Di Mode Ekstensi Saat Ini — Halaman `v3` Tidak Pernah Dibuka oleh Siapa Pun (`webapp/public/app.js:463-499`, `extension/background.js:162`, `webapp/session.js:486`):**
+   - Di `webapp/session.js:486`, tugas `v3` diset `modePreference: 'iframe'` dan `isV3: true`.
+   - Di `webapp/public/app.js:463` & `493`: `const hiddenV3 = !!ext.isV3;`, lalu `if (!usePopup && !hiddenV3)` — **`app.js` melewatkan pengisian `extFrame.src` untuk tugas `v3`!**
+   - Di `extension/background.js:162`: `if (task.modePreference && task.modePreference !== 'iframe')` — **`background.js` juga tidak membuka tab/popup untuk `v3` karena `modePreference` masih `'iframe'`!**
+   - **Akibatnya:** Baik iframe maupun tab ekstensi **tidak ada satu pun yang memuat `targetUrl`**. Dashboard hanya menampilkan *"reCAPTCHA v3 diselesaikan otomatis oleh ekstensi…"* lalu diam hingga timeout 90 detik (`timeout menunggu ekstensi`) dan men-skip tugas.
+
+2. **Di `extension/widget_main.js` — Namespace `grecaptcha.enterprise` & Field `action` (`extension/widget_main.js:50, 79-82`, `webapp/session.js:485`):**
+   - Pada `v3-enterprise` (dan `v2-enterprise`), script `enterprise.js` menaruh API di **`grecaptcha.enterprise.ready(...)` dan `grecaptcha.enterprise.execute(...)`**, bukan langsung di `grecaptcha.execute(...)` seperti yang ditulis di `widget_main.js:80-81`.
+   - Di `webapp/session.js:485`, `action` dikosongkan (`action: ''`), tidak meneruskan field `c.action` / `c.v3_action` bila dikirim server CT.
+   - Di `extension/widget_main.js:170-180`, watcher `READY` mencari `iframe` dengan `height > 20` di dalam `#ct-widget`, sedangkan `v3` memakai badge melayang di luar `#ct-widget` (tidak pernah mengirim `READY`).
+
+3. **Di Mode Headless Lama (`webapp/session.js:583` & `captcha.js:110-118`) — Catatan Historis:**
+   - Sebelum mode ekstensi ada, `_solveHeadless()` memanggil `captcha.bukaCaptcha(..., { mode: 'v3', widgetSize: 'invisible' })`, sedangkan `captcha.js:110-118` hanya memanggil `grecaptcha.render(..., { size: 'invisible' })` **tanpa pernah memanggil `grecaptcha.execute()`**, sehingga token `v3` tidak pernah keluar sampai timeout.
 
 ---
 
@@ -73,13 +84,14 @@ Pesan *"Your computer or network may be sending automated queries"* berasal dari
 
 - **Tidak ada listener penutupan manual Opsi B (`chrome.tabs.onRemoved` / `chrome.windows.onRemoved`):** Jika user menutup popup/tab Opsi B secara manual, `background.js` dan dashboard tidak menyadarinya.
 - **Konflik `CT_EXT_TASK_UPDATE` vs Tab Tersembunyi (Vivaldi Android):** Saat berpindah ke tab Opsi B di Android, tab dashboard berada di latar belakang; sinkronisasi tugas baru harus selalu dikendalikan oleh `background.js` + `GET /api/ext/task` supaya popup/tab tidak bergantung penuh pada timer tab dashboard yang bisa di-throttle OS Android.
-- **Belum ada pengaturan / preferensi default mode di UI (Opsi A Iframe vs Opsi B Popup/Tab):** Jika suatu sitekey atau jaringan terus diblokir Google saat di dalam nested iframe (karena Third-Party Storage Partitioning), user sebaiknya bisa melihat status jelas dan menjadikan **Opsi B (Top-Level Popup/Tab)** sebagai mode pilihan di `Settings` atau auto-fallback mulus.
+- **Belum ada pengaturan / preferensi default mode di UI (Opsi A Iframe vs Opsi B Popup/Tab):** Jika suatu sitekey atau IP sensitif diblokir Google saat di dalam nested iframe, user sebaiknya bisa memilih **Opsi B (Top-Level Popup/Tab)** di `Settings`.
+- **Status bug lain belum teruji penuh:** Masalah A, B, dan D sudah teridentifikasi di kode, namun masih perlu verifikasi langsung setelah perbaikan selesai pada IP yang bersih.
 
 ---
 
 ## 2. Rencana Checkpoint Perbaikan
 
-Kerjakan berurutan dari **Checkpoint 1** sampai **Checkpoint 6**.
+Kerjakan berurutan dari **Checkpoint 1** sampai **Checkpoint 7**.
 
 ---
 
@@ -221,8 +233,8 @@ Kerjakan berurutan dari **Checkpoint 1** sampai **Checkpoint 6**.
 
 ---
 
-### Checkpoint 5 — Mitigasi *"Automated Queries"* & Mode Preferensi Opsi A / Opsi B (`webapp/session.js`, `extension/content_isolated.js`, `webapp/public/`)
-**Target:** Mengurangi pemicu BotGuard Google di level kode & memudahkan perpindahan ke Opsi B (top-level origin tanpa cookie partitioning) bila Opsi A dibatasi Google.
+### Checkpoint 5 — Jaga Kebersihan IP, Path Asli, & Preferensi Opsi A / Opsi B (`webapp/session.js`, `extension/content_isolated.js`, `webapp/public/`)
+**Target:** Mencegah IP yang masih bersih ikut ter-flag saat uji coba dan memudahkan beralih ke Opsi B bila diperlukan.
 
 - [ ] **5.1. Pertahankan Path Asli `page_url` di `webapp/session.js:479`:**
   - Di `_solveExt(c, info)`, jangan timpa `pathname` menjadi `/`:
@@ -235,38 +247,74 @@ Kerjakan berurutan dari **Checkpoint 1** sampai **Checkpoint 6**.
   - Pastikan pula di `extension/content_isolated.js` pengecekan URL menggunakan `new URLSearchParams(location.search).get('__ct_ext') === '1'` dan `manifest.json` tetap mencocokkan `*__ct_ext=1*`.
 
 - [ ] **5.2. Pastikan Standards Mode (`<!doctype html>`) & Hindari Spam Request ke Google:**
-  - Di `extension/content_isolated.js`: saat mengosongkan/mengisi dokumen di `document_start`, pastikan `document.doctype` / struktur HTML valid (gunakan `document.open(); document.write('<!doctype html>...'); document.close();` atau pastikan `<!doctype html>` ada saat dokumen dibentuk sehingga `document.compatMode === 'CSS1Compat'`).
+  - Di `extension/content_isolated.js`: saat mengosongkan/mengisi dokumen di `document_start`, pastikan struktur HTML memiliki `<!doctype html>` (`document.compatMode === 'CSS1Compat'`).
   - Pastikan tidak ada auto-reload berulang dalam waktu singkat saat terjadi error (`api.js` hanya dimuat **1 kali** per tugas; fallback `recaptcha.net` hanya jika `google.com` benar-benar gagal network).
-  - Setelah memperbaiki **Checkpoint 1** (menghilangkan auto-skip liar), hentikan server beberapa menit jika IP Anda baru saja terkena rate-limit sementara akibat pengujian sebelumnya.
+  - Gunakan **IP yang sudah terkonfirmasi bersih** (atau jeda cooldown cukup lama pada IP lama) saat menguji ulang setelah Checkpoint 1–6 selesai agar tidak melakukan pengujian berulang di IP yang sudah ditandai Google.
 
-- [ ] **5.3. Tambah Pengaturan `preferPopup` (atau Auto-Ingat Mode Opsi B) di Dashboard Settings:**
+- [ ] **5.3. Tambah Pengaturan `preferPopup` (Opsi A vs Opsi B) di Dashboard Settings:**
   - Di `lib/settings.js`, `lib/localmode.js`, `webapp/session.js`, dan `webapp/public/index.html` + `app.js`:
-    - Tambahkan opsi **"Default Popup (Opsi B)"** (atau pilihan `Opsi A: Iframe (utama)` vs `Opsi B: Popup/Tab`) agar bila suatu hari Google memperketat blokir iframe (`localhost` ancestor / cookie partitioning) dan memunculkan *"automated queries"* di Opsi A, Anda bisa langsung memakai **Opsi B** (top-level `target-host`, cookie Google terbawa penuh) untuk sementara maupun per sesi tanpa repot mengklik tombol pindah di setiap tugas.
-  - Tetap jadikan **Opsi A (Iframe)** sebagai default awal sesuai preferensi Anda.
-
-- [ ] **5.4. Uji Kontrol *"Automated Queries"* (Membedakan Masalah IP/Jaringan vs Kode `ct-cli`):**
-  - Sebelum menyalahkan iframe atau ekstensi, jalankan **3 uji kontrol berurutan**:
-    1. **Uji Kontrol Demo Resmi Google:** Buka `https://www.google.com/recaptcha/api2/demo` langsung di browser & jaringan yang sama (tanpa lewat `ctsolver`).
-       - Jika di demo resmi Google itu saja langsung muncul *"automated queries"* $\rightarrow$ **100% penyebabnya adalah reputasi IP/jaringan** (atau IP tersebut sempat ter-flag karena pemakaian `chrome-headless-shell` sebelumnya / CGNAT / VPN / VPS) atau profil browser tanpa cookie Google — **bukan** bug ekstensi/iframe. Ganti IP/jaringan (mis. mode pesawat/hotspot) atau tunggu cooldown IP tanpa menjalankan Chrome headless lagi.
-    2. **Uji Opsi A (Iframe) vs Opsi B (Top-level Popup/Tab):** Jika demo resmi Google lancar, uji tugas `ctsolver` di Opsi A lalu di Opsi B pada profil browser yang sama (sudah login akun Google).
-       - Jika **Opsi B lancar** tetapi **Opsi A memunculkan "automated queries"** $\rightarrow$ gunakan pengaturan **Opsi B** di 5.3 karena Google membatasi nested iframe `localhost` pada domain tersebut.
-    3. **Pastikan `chrome-headless-shell` tidak lagi dipakai:** Dengan mode ekstensi aktif (`solveMode === 'ext'`), `warmChrome()` dan `_solveHeadless()` sudah tidak pernah dijalankan, sehingga IP Anda tidak akan tercemar lagi oleh Chrome headless di latar belakang.
+    - Tambahkan opsi **"Default Popup (Opsi B)"** (tetap jadikan **Opsi A: Iframe** sebagai default awal sesuai preferensi Anda), agar bila pada suatu domain/jaringan tertentu nested iframe terasa lebih berat atau sensitif di IP Anda, Anda bisa langsung pindah ke **Opsi B** (top-level `target-host`, cookie Google terbawa utuh) tanpa repot klik pindah per tugas.
 
 ---
 
-### Checkpoint 6 — Pengujian Siklus Penuh, Error Handling Submit, & Rebuild Binary
-**Target:** Seluruh siklus `Start -> Wait -> Solve (Opsi A / Opsi B / v3) -> Submit -> Wait -> Stop/Quit` berjalan mulus dan hasil build sinkron.
+### Checkpoint 6 — Perbaikan Eksekusi `reCAPTCHA v3` & `v3-enterprise` Tanpa Headless (`extension/background.js`, `extension/widget_main.js`, `webapp/session.js`, `webapp/public/app.js`)
+**Target:** Tugas `v3` & `v3-enterprise` benar-benar memuat `targetUrl`, mengeksekusi `grecaptcha.execute()`, dan menyetor token sampai `solved` tanpa Chrome headless.
 
-- [ ] **6.1. Tangani Feedback Gagal Submit di `webapp/session.js` & `app.js`:**
+- [ ] **6.1. Jalankan Tugas `v3` Lewat Background Tab di `extension/background.js` (Paling Stabil & Tanpa Mengganggu Layar):**
+  - Di `background.js` (`applyTask(task)`):
+    - Jika `task.isV3 === true`: buka **tab latar belakang non-aktif** lewat:
+      ```js
+      const tab = await chrome.tabs.create({ url: task.targetUrl, active: false });
+      openedTabId = tab.id;
+      ```
+      *(Keunggulan `active: false`: fokus tab dashboard Anda tidak berpindah, **dan** halaman `v3` tetap berjalan pada top-level origin `target-host` dengan cookie Google penuh sehingga skor `v3` lebih tinggi daripada di dalam iframe tersembunyi.)*
+    - Pastikan `content_isolated.js` tidak menganggap tab background `v3` sebagai `iframe`, dan tetap kirim event `READY` / `TOKEN` / `ERROR` ke `background.js`.
+    - Begitu `TOKEN` diterima (atau `skip` / `activeTask === null` / timeout), `closeOptionB()` langsung menutup tab background tersebut dengan `chrome.tabs.remove(openedTabId)` **tanpa** mengganggu fokus tab aktif pengguna.
+  - **Cadangan bila `chrome.tabs.create({ active: false })` dibatasi di perangkat tertentu:** Di `webapp/public/app.js`, Anda juga dapat menyediakan fallback memuat `#extFrame` berukuran `1x1px` (`opacity: 0; position: absolute; pointer-events: none` — **jangan** pakai `display: none` / `[hidden]`) hanya jika backend meminta mode iframe untuk `v3`.
+
+- [ ] **6.2. Perbaiki Namespace `grecaptcha.enterprise` & Eksekusi `v3` di `extension/widget_main.js`:**
+  - Buat helper pemilih API Google di `widget_main.js`:
+    ```js
+    function gcApi(t) {
+      if (t && t.enterprise && typeof grecaptcha !== 'undefined' && grecaptcha.enterprise) {
+        return grecaptcha.enterprise;
+      }
+      return grecaptcha;
+    }
+    ```
+  - Gunakan `gcApi(task)` pada **semua** pemanggilan `.ready(...)`, `.execute(...)`, dan `.render(...)` (baik untuk `v3`, `v3-enterprise`, maupun `v2-enterprise`)!
+  - Di blok `if (task.isV3)` (`widget_main.js:72-95`):
+    - Pastikan `whenReady()` menunggu sampai `gcApi(task)` dan `.execute` benar-benar tersedia (terutama pada `enterprise.js` di mana `grecaptcha.enterprise` bisa siap sedikit sesudah `grecaptcha` didefinisikan).
+    - Panggil `api.execute(task.siteKey, task.action ? { action: task.action } : undefined)`.
+    - Kirim `{ type: 'READY' }` saat `api.ready` berjalan (karena `v3` tidak memakai iframe `#ct-widget` dengan `height > 20`).
+    - Jika `execute` berhasil $\rightarrow$ kirim `TOKEN` (`tokenSent = true`).
+
+- [ ] **6.3. Teruskan Field `action` & `v3_score` dari Server CT (`webapp/session.js`, `worker.js`):**
+  - Di `webapp/session.js:_solveExt()` (baris 485):
+    - Isi `action: c.action || c.v3_action || ''` (jangan hardcoded `''`).
+    - Catat juga metadata `v3_score` bila tersedia di `c`.
+  - Di `worker.js:108`:
+    - Periksa apakah `v3-enterprise` juga perlu menyertakan `v3_score` (ubah atau pastikan `if ((captcha.type === 'v3' || captcha.type === 'v3-enterprise') && captcha.v3_score !== undefined) body.v3_score = captcha.v3_score;`).
+  - *(Opsional bila mode `--proxy` lama tetap disimpan:)* di `captcha.js:107-120` untuk `mode === 'v3'`, pastikan `grecaptcha.execute()` benar-benar dipanggil jika `size === 'invisible'`.
+
+- **Verifikasi CP6:**
+  - Setel filter UI (atau tunggu tugas `v3` / `v3-enterprise`): cek di `chrome://extensions` service worker console & DevTools tab background bahwa `targetUrl` benar-benar terbuka di background tab (`active: false`), `api.js`/`enterprise.js` memuat & mengeksekusi `grecaptcha.execute()`, token terkirim ke `POST /api/ext/token`, tab background tertutup otomatis, dan statistik **solved** di dashboard bertambah!
+
+---
+
+### Checkpoint 7 — Pengujian Siklus Penuh (Pada IP Bersih), Error Handling Submit, & Rebuild Binary
+**Target:** Seluruh bug (Masalah A, B, D, dan lifecycle) terverifikasi teratasi pada IP yang tidak ter-flag Google, serta hasil build sinkron.
+
+- [ ] **7.1. Tangani Feedback Gagal Submit di `webapp/session.js` & `app.js`:**
   - Di `webapp/session.js:_solveExt`, bila `_submit(c, cmd.token)` mengembalikan `ok === false`, `this.lastError` sudah terisi (`submit gagal (HTTP ...)`). Pastikan `app.js` menampilkan notifikasi singkat (`toast(s.lastError)`) ketika `s.lastError` baru muncul agar user tahu bila server CT menolak token.
-- [ ] **6.2. Uji Lengkap Lintas Perangkat (Chrome Desktop & Vivaldi Android):**
+- [ ] **7.2. Uji Lengkap Lintas Perangkat (Chrome Desktop & Vivaldi Android pada IP Bersih):**
   1. `Start` $\rightarrow$ tugas `v2` muncul di Opsi A (`<iframe>`) $\rightarrow$ selesaikan $\rightarrow$ otomatis masuk ke `Menunggu tugas` $\rightarrow$ tugas baru muncul.
   2. Klik **Popup (Opsi B)** saat tugas aktif $\rightarrow$ buka juga 1–2 tab lain $\rightarrow$ pastikan dashboard tetap menunggu tugas yang sama, lalu selesaikan di popup/tab $\rightarrow$ popup/tab tutup otomatis, fokus kembali ke dashboard, tugas ter-submit, lanjut tugas baru.
   3. Klik **Muat ulang** di Opsi A $\rightarrow$ iframe benar-benar me-reload widget.
   4. Klik **Lewati** (dari dalam widget maupun dari tombol dashboard) $\rightarrow$ tugas ter-skip bersih, DNR rules terhapus.
-  5. Uji tugas `v3` / `v3-enterprise` $\rightarrow$ selesai otomatis tanpa Chrome headless.
+  5. Uji tugas `v3` / `v3-enterprise` $\rightarrow$ tab background terbuka otomatis tanpa mengambil fokus, token ter-submit (`solved` bertambah), tab tertutup bersih tanpa Chrome headless.
   6. Klik **Stop**, **Logout**, dan **Quit** $\rightarrow$ proses bersih tanpa zombie/orphan.
-- [ ] **6.3. Build Ulang Binary `arm64` & Install Lokal:**
+- [ ] **7.3. Build Ulang Binary `arm64` & Install Lokal:**
   ```bash
   cd /root/workspace/Android/ct-projects/ct-cli
   node build.js

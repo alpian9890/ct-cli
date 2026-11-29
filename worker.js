@@ -105,7 +105,10 @@ async function captchaResponse(session, captcha, response, { wid = 1, error } = 
     response,
     usedUA: captcha.userAgent,
   };
-  if (captcha.type === 'v3') body.v3_score = captcha.v3_score;
+  if ((captcha.type === 'v3' || captcha.type === 'v3-enterprise')
+      && captcha.v3_score !== undefined) {
+    body.v3_score = captcha.v3_score;
+  }
   if (captcha.cookie_output) body.cookie_output = captcha.cookie_output;
   if (error) body.error = error;
   if (captcha.hcaptchaRespKey) body.hcaptchaRespKey = captcha.hcaptchaRespKey;

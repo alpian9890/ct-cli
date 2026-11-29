@@ -3,19 +3,24 @@
  * content_isolated.js — content script pada halaman target (isolated world).
  *
  * Berjalan hanya pada URL yang mengandung __ct_ext=1.
- * Tugas: hentikan parsing situs asli, ganti DOM dengan kartu verifikasi,
- * suntikkan widget_main.js (MAIN world), lalu teruskan event ke background.
+ * Urutan kerja dibuat sinkron agar skrip situs asli tidak sempat berjalan:
+ *   1. hentikan parsing (window.stop) segera,
+ *   2. ganti seluruh dokumen (document.open/write/close) — ini juga membuang
+ *      listener/DOM situs asli,
+ *   3. minta tugas aktif ke background,
+ *   4. suntikkan widget_main.js (MAIN world) dan lakukan satu handshake.
  */
 
 (function () {
   if (!location.search.includes('__ct_ext=1')) return;
-  // Jangan jalan di dalam iframe reCAPTCHA milik Google.
   if (/google\.com$|gstatic\.com$|recaptcha\.net$/.test(location.hostname)) return;
   if (window.__ctExtPageInstalled) return;
   window.__ctExtPageInstalled = true;
 
   const urlTaskId = new URLSearchParams(location.search).get('task') || '';
+  const mode = window.self !== window.top ? 'iframe' : 'popup';
   let currentTask = null;
+  let rendered = false;
 
   const send = (event) => {
     try {
@@ -29,19 +34,37 @@
     send({ kind: 'error', taskId: urlTaskId, code, message: String(message || '') });
   };
 
+  // 1) Hentikan situs asli SEKARANG, sebelum IPC apa pun.
+  try { window.stop(); } catch { /* opsional */ }
+  try {
+    document.open();
+    document.write('<!doctype html><html><head><meta charset="utf-8">'
+      + '<meta name="viewport" content="width=device-width,initial-scale=1"></head>'
+      + '<body></body></html>');
+    document.close();
+  } catch { /* bila diblokir, lanjutkan dengan penggantian DOM biasa */ }
+
   // ---- terima event dari MAIN world (widget_main.js) --------------------
   window.addEventListener('message', (e) => {
     if (e.source !== window) return;
     const d = e.data;
     if (!d || d.source !== 'ct-ext-main') return;
 
-    if (d.type === 'READY') send({ kind: 'ready', taskId: urlTaskId, mode: 'iframe' });
+    if (d.type === 'READY') send({ kind: 'ready', taskId: urlTaskId, mode });
     else if (d.type === 'TOKEN') send({ kind: 'token', taskId: urlTaskId, token: d.token });
     else if (d.type === 'ERROR') reportError(d.code || 'captcha-load-error', d.message);
-    else if (d.type === 'HELLO') { if (currentTask) window.postMessage({ source:'ct-ext-iso', type:'RENDER', task: currentTask }, '*'); }
+    else if (d.type === 'HELLO') {
+      // satu jalur handshake: balas sekali
+      if (currentTask && !rendered) {
+        rendered = true;
+        post({ type: 'RENDER', task: currentTask });
+      }
+    }
   });
 
-  // ---- minta tugas aktif, lalu bangun kartu verifikasi -----------------
+  const post = (msg) => window.postMessage({ source: 'ct-ext-iso', ...msg }, '*');
+
+  // 3) Minta tugas aktif
   try {
     chrome.runtime.sendMessage({ type: 'CT_EXT_GET_TASK' }, (res) => {
       void chrome.runtime.lastError;
@@ -58,23 +81,17 @@
   }
 
   function build(task) {
-    // Hentikan unduhan/parsing situs asli secepat mungkin.
-    try { window.stop(); } catch { /* opsional */ }
-
     const cssUrl = chrome.runtime.getURL('widget.css');
     const mainUrl = chrome.runtime.getURL('widget_main.js');
 
-    const title = 'Verifikasi';
-    document.documentElement.innerHTML = `
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>${title}</title>
-  <link rel="stylesheet" href="${cssUrl}">
-</head>
-<body>
+    document.documentElement.setAttribute('data-ct', 'page');
+    document.head.innerHTML = '<meta charset="utf-8">'
+      + '<meta name="viewport" content="width=device-width,initial-scale=1">'
+      + '<title>Verifikasi</title>'
+      + `<link rel="stylesheet" href="${cssUrl}">`;
+    document.body.innerHTML = `
   <div class="ct-card">
-    <div class="ct-head"><span class="ct-dot" id="ct-dot"></span><h1>${title}</h1></div>
+    <div class="ct-head"><span class="ct-dot" id="ct-dot"></span><h1>Verifikasi</h1></div>
     <p class="ct-host">${escapeHtml(task.host || '')}</p>
     <p class="ct-prompt" id="ct-prompt">Menyiapkan verifikasi…</p>
     <div id="ct-widget" class="ct-widget"></div>
@@ -83,8 +100,12 @@
       <button id="ct-reload" type="button">Muat ulang</button>
     </div>
     <div class="ct-note">Selesaikan verifikasi di atas — hasil terkirim otomatis.</div>
-  </div>
-</body>`;
+  </div>`;
+
+    document.getElementById('ct-skip').addEventListener('click', () => {
+      send({ kind: 'action', taskId: urlTaskId, action: 'skip' });
+    });
+    document.getElementById('ct-reload').addEventListener('click', () => location.reload());
 
     // <script> hasil innerHTML tidak pernah dieksekusi; buat elemen baru.
     const el = document.createElement('script');
@@ -92,18 +113,18 @@
     el.onerror = () => reportError('widget-script-error', 'gagal memuat widget_main.js');
     document.body.appendChild(el);
 
+    // Jaring pengaman bila HELLO tidak pernah datang.
     setTimeout(() => {
-      const skip = document.getElementById('ct-skip');
-      const reload = document.getElementById('ct-reload');
-      if (skip) skip.addEventListener('click', () => send({ kind: 'action', taskId: urlTaskId, action: 'skip' }));
-      if (reload) reload.addEventListener('click', () => location.reload());
-      window.postMessage({ source: 'ct-ext-iso', type: 'RENDER', task }, '*');
-      // beri tahu widget bahwa dokumen siap
-      window.postMessage({ source: 'ct-ext-iso', type: 'READY_FOR_RENDER', task }, '*');
-    }, 0);
+      if (!rendered && currentTask) {
+        rendered = true;
+        post({ type: 'RENDER', task: currentTask });
+      }
+    }, 500);
   }
 
   function escapeHtml(s) {
-    return String(s).replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c]));
+    return String(s).replace(/[<>&"]/g, (c) => ({
+      '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;',
+    }[c]));
   }
 })();

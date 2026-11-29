@@ -416,7 +416,9 @@ class WebSession {
   }
 
   _extMatch(taskId) {
-    return !taskId || !this._ext || this._ext.taskId === taskId;
+    // Wajib cocok persis: pesan tanpa taskId (mis. dari sesi lama) tidak boleh
+    // mengenai tugas yang sedang aktif.
+    return Boolean(taskId && this._ext && this._ext.taskId === taskId);
   }
 
   /** Ekstensi melaporkan widget sudah siap. */
@@ -476,14 +478,23 @@ class WebSession {
       pageUrl: c.page_url,
       host: u.hostname,
       bareHost: u.hostname.replace(/^www\./, ''),
-      targetUrl: `${u.protocol}//${u.host}/?__ct_ext=1&task=${taskId}`,
+      // Pertahankan path asli page_url (bukan selalu "/") agar origin+path
+      // semirip mungkin dengan yang dilihat reCAPTCHA sebenarnya.
+      targetUrl: (() => {
+        const t = new URL(c.page_url);
+        t.searchParams.set('__ct_ext', '1');
+        t.searchParams.set('task', taskId);
+        return t.toString();
+      })(),
       siteKey: c.site_key,
       type,
       size: info.widget || 'normal',
       enterprise: type.includes('enterprise'),
       isV3,
-      action: '',
-      modePreference: 'iframe',
+      action: c.action || c.v3_action || '',
+      modePreference: (() => {
+        try { return this.cfg().preferPopup === '1' ? 'popup' : 'iframe'; } catch { return 'iframe'; }
+      })(),
       state: 'menunggu',
       ready: false,
       error: null,
@@ -520,6 +531,15 @@ class WebSession {
             this._emit();
             continue;
           }
+          if (cmd.action === 'incognito') {
+            // Mode bersih: jendela incognito dengan storage terpisah.
+            this._ext.modePreference = 'incognito';
+            this._ext.ready = false;
+            this._ext.state = 'fallback';
+            this._ext.error = null;
+            this._emit();
+            continue;
+          }
           if (cmd.action === 'iframe-reset') {
             this._ext.modePreference = 'iframe';
             this._ext.ready = false;
@@ -530,14 +550,33 @@ class WebSession {
 
         if (cmd.type === 'ext_error' && cmd.taskId === taskId) {
           this.lastError = `${cmd.code}: ${cmd.message || ''}`.trim();
-          if (cmd.code === 'iframe-blocked' && this._ext.modePreference === 'iframe') {
+
+          // Petunjuk yang bisa ditindaklanjuti pengguna.
+          const HINT = {
+            'script-error': 'api.js diblokir (cek tracker/ad blocker browser untuk google.com)',
+            'script-blocked': 'api.js diblokir (cek tracker/ad blocker browser untuk google.com)',
+            'captcha-load-error': 'reCAPTCHA menolak memuat (coba Mode bersih/incognito)',
+            'open-failed': 'gagal membuka jendela verifikasi',
+            'navigation-error': 'halaman target gagal dimuat',
+          };
+          const hint = HINT[cmd.code];
+          if (hint) this.lastError = hint;
+
+          // Error saat masih di iframe -> pindah ke Opsi B, BUKAN skip.
+          if (this._ext.modePreference === 'iframe') {
             this._ext.modePreference = 'popup';
             this._ext.state = 'fallback';
+            this._ext.ready = false;
+            this._ext.error = { code: cmd.code, message: cmd.message || '' };
             this._emit();
             continue;
           }
-          await worker.captchaSkipped(this.session, c);
-          return { skipped: true };
+
+          // Sudah di Opsi B: tampilkan error dan tetap tunggu pengguna.
+          this._ext.error = { code: cmd.code, message: cmd.message || '' };
+          this._ext.state = 'error';
+          this._emit();
+          continue;
         }
       }
 

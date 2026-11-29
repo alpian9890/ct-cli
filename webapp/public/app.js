@@ -98,6 +98,14 @@
     // mode ekstensi: sembunyikan seluruh UI proxy/headless
     const isExtMode = s.solveMode === 'ext';
     renderExt();
+    if (isExtMode && s.ext) {
+      const pw = $('promptWrap'); if (pw) pw.hidden = true;
+      const ca = $('captchaArea'); if (ca) ca.hidden = true;
+      const ar = $('answerRow'); if (ar) ar.hidden = true;
+      const ci = $('captchaImg'); if (ci) ci.hidden = true;
+    } else {
+      const ca = $('captchaArea'); if (ca) ca.hidden = false;
+    }
 
     // panel verifikasi 1:1 (widget asli di browser pengguna)
     const live = isExtMode ? null : s.live;
@@ -135,7 +143,7 @@
     // cermin status verifikasi: area captcha tidak kosong
     const mirror = $('liveMirror');
     if (mirror) {
-      if (isExtMode) mirror.hidden = true;
+      if (isExtMode) { mirror.hidden = true; return; }
       mirror.hidden = !live;
       if (live) {
         $('lmHost').textContent = live.host;
@@ -294,6 +302,7 @@
   let extLastSendKey = null;    // kunci pengiriman task ke ekstensi
   let extWatchdog = null;       // timer auto-fallback iframe -> popup
   let extFrameUrl = null;
+  let lastErrorSeen = null;
   let liveProbe = null;     // probe tugas yang sedang diperiksa
   let proxyOk = null;       // null=belum diperiksa, true/false
 
@@ -432,6 +441,15 @@
     });
     const fb = $('extFallback');
     if (fb) fb.addEventListener('click', () => postExt({ type: 'CT_EXT_FALLBACK' }));
+    const inc = $('extIncognito');
+    if (inc) inc.addEventListener('click', () => postExt({ type: 'CT_EXT_FALLBACK', incognito: true }));
+  }
+
+  /** Matikan iframe Opsi A (dipakai saat pindah ke Opsi B / tugas selesai). */
+  function blankExtFrame() {
+    const frame = $('extFrame');
+    if (frame && frame.src && frame.src !== 'about:blank') frame.src = 'about:blank';
+    extLastTaskKey = null;
   }
 
   function postExt(msg) {
@@ -468,11 +486,7 @@
     if (missing) {
       wrap.hidden = true;
       note.hidden = false;
-      const frame = $('extFrame');
-      if (frame && frame.src && frame.src !== 'about:blank') {
-        frame.src = 'about:blank';     // jangan biarkan situs asli termuat
-        extLastTaskKey = null;
-      }
+      blankExtFrame();
       note.textContent = extInstalled === null
         ? 'Memeriksa ekstensi…'
         : 'Ekstensi belum terpasang. Buka chrome://extensions (atau vivaldi://extensions), '
@@ -483,7 +497,12 @@
 
     wrap.hidden = usePopup || hiddenV3;
     note.hidden = !(usePopup || hiddenV3);
-    if (usePopup) {
+    // Opsi A dan Opsi B tidak boleh hidup bersamaan.
+    if (usePopup || hiddenV3) blankExtFrame();
+    if (ext.modePreference === 'incognito') {
+      note.textContent = 'Verifikasi dibuka di jendela Incognito (storage bersih). '
+        + 'Wajib: aktifkan "Allow in Incognito" untuk ekstensi ini di chrome://extensions.';
+    } else if (usePopup) {
       note.textContent = 'Verifikasi dibuka di jendela/tab terpisah. Akan kembali otomatis setelah selesai. '
         + 'Bila tertutup, tekan "Popup" untuk membuka lagi.';
     } else if (hiddenV3) {
@@ -525,6 +544,12 @@
   async function poll() {
     try {
       state = await api('/api/state');
+      if (state.lastError && state.lastError !== lastErrorSeen) {
+        lastErrorSeen = state.lastError;
+        toast(state.lastError);
+      } else if (!state.lastError) {
+        lastErrorSeen = null;
+      }
       render();
     } catch (e) {
       $('statusMain').textContent = 'Terputus';

@@ -5,16 +5,17 @@
  * Tanggung jawab:
  *   1. Menyimpan token & base URL backend (dari dashboard lewat bridge).
  *   2. Mengelola aturan declarativeNetRequest per tugas (hapus XFO/CSP,
- *      blokir subresource situs asli).
+ *      blokir subresource situs asli tanpa menyentuh chrome-extension://).
  *   3. Menyimpan tugas aktif dan meneruskannya ke content script.
- *   4. Membuka Opsi B (popup desktop / tab Android) dan menutupnya otomatis.
+ *   4. Membuka Opsi B (popup desktop / tab Android / tab latar untuk v3)
+ *      dan menutupnya otomatis.
  *   5. Mengirim ready/token/error/action ke backend /api/ext/*.
  */
 
 const RULE_HEADERS = 101;
-// Catatan: tidak ada rule "block" untuk subresource situs asli.
-// window.stop() di content script sudah menghentikan parsing, dan rule block
-// berisiko ikut memblokir widget_main.js (chrome-extension://) milik kita.
+// Catatan: rule 102 memakai urlFilter 'http*', sehingga hanya menyentuh
+// http(s) dan tidak pernah memblokir widget_main.js / widget.css milik kita.
+const RULE_BLOCK_SUBRESOURCES = 102;
 
 /** @type {{token:string, baseUrl:string}|null} */
 let auth = null;
@@ -23,16 +24,16 @@ let activeTask = null;
 let dashboardTabId = null;
 let openedWindowId = null;
 let openedTabId = null;
+let fallbackPoll = null;
 
 // ---------------------------------------------------------------- storage
-// Service worker MV3 bisa tidur; simpan state penting agar tidak hilang.
 async function loadState() {
   try {
     const s = await chrome.storage.session.get(['auth', 'activeTask', 'dashboardTabId']);
     if (s.auth) auth = s.auth;
     if (s.activeTask) activeTask = s.activeTask;
     if (s.dashboardTabId) dashboardTabId = s.dashboardTabId;
-  } catch { /* storage.session bisa tidak tersedia di versi lama */ }
+  } catch { /* storage.session bisa tidak tersedia */ }
 }
 
 async function saveState() {
@@ -48,10 +49,7 @@ async function api(path, body) {
   if (!auth || !auth.token || !auth.baseUrl) throw new Error('belum terhubung ke ctsolver');
   const res = await fetch(`${auth.baseUrl}${path}`, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'x-ct-token': auth.token,
-    },
+    headers: { 'Content-Type': 'application/json', 'x-ct-token': auth.token },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   let data = null;
@@ -66,11 +64,11 @@ async function installRules(task) {
   const domains = [task.bareHost, `www.${task.bareHost}`];
   try {
     await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: [RULE_HEADERS],
+      removeRuleIds: [RULE_HEADERS, RULE_BLOCK_SUBRESOURCES],
       addRules: [
         {
           id: RULE_HEADERS,
-          priority: 1,
+          priority: 2,
           action: {
             type: 'modifyHeaders',
             responseHeaders: [
@@ -81,9 +79,25 @@ async function installRules(task) {
               { header: 'cross-origin-opener-policy', operation: 'remove' },
             ],
           },
+          condition: { requestDomains: domains, resourceTypes: ['main_frame', 'sub_frame'] },
+        },
+        {
+          // Blokir seluruh aset http(s) milik situs target: HTML awal cukup
+          // untuk menetapkan origin, sisanya akan diganti content script.
+          id: RULE_BLOCK_SUBRESOURCES,
+          priority: 1,
+          action: { type: 'block' },
           condition: {
-            requestDomains: domains,
-            resourceTypes: ['main_frame', 'sub_frame'],
+            urlFilter: 'http*',
+            initiatorDomains: domains,
+            excludedRequestDomains: [
+              'google.com', 'www.google.com',
+              'gstatic.com', 'www.gstatic.com',
+              'recaptcha.net', 'www.recaptcha.net',
+              '127.0.0.1', 'localhost',
+            ],
+            resourceTypes: ['script', 'stylesheet', 'image', 'font', 'media',
+              'xmlhttprequest', 'ping', 'websocket', 'other'],
           },
         },
       ],
@@ -96,23 +110,53 @@ async function installRules(task) {
 async function clearRules() {
   try {
     await chrome.declarativeNetRequest.updateSessionRules({
-      removeRuleIds: [RULE_HEADERS],
+      removeRuleIds: [RULE_HEADERS, RULE_BLOCK_SUBRESOURCES],
     });
   } catch { /* abaikan */ }
 }
 
 // ------------------------------------------------------------ Opsi B ------
+function isAndroid() {
+  return /Android/i.test(navigator.userAgent || '');
+}
+
+async function incognitoAllowed() {
+  try {
+    return await new Promise((resolve) => {
+      try { chrome.extension.isAllowedIncognitoAccess((ok) => resolve(!!ok)); }
+      catch { resolve(false); }
+    });
+  } catch { return false; }
+}
+
 async function openOptionB(task) {
   await closeOptionB();
-  const isAndroid = /Android/i.test(navigator.userAgent || '');
-  if (!isAndroid && chrome.windows && chrome.windows.create) {
+
+  // Mode bersih: jendela incognito (profil/storage terpisah). Berguna saat
+  // profil normal punya cookie/blocker yang membuat reCAPTCHA menolak.
+  if (task.incognito) {
+    if (!(await incognitoAllowed())) {
+      throw new Error('izinkan ekstensi di Incognito: chrome://extensions → Details → Allow in Incognito');
+    }
+    const win = await chrome.windows.create({
+      url: task.targetUrl, type: 'popup', width: 430, height: 660,
+      focused: true, incognito: true,
+    });
+    openedWindowId = win.id;
+    return { mode: 'incognito' };
+  }
+
+  // v3: tab latar belakang, tanpa mengambil fokus pengguna.
+  if (task.isV3) {
+    const tab = await chrome.tabs.create({ url: task.targetUrl, active: false });
+    openedTabId = tab.id;
+    return { mode: 'tab' };
+  }
+
+  if (!isAndroid() && chrome.windows && chrome.windows.create) {
     try {
       const win = await chrome.windows.create({
-        url: task.targetUrl,
-        type: 'popup',
-        width: 430,
-        height: 640,
-        focused: true,
+        url: task.targetUrl, type: 'popup', width: 430, height: 660, focused: true,
       });
       openedWindowId = win.id;
       return { mode: 'popup' };
@@ -123,7 +167,7 @@ async function openOptionB(task) {
   return { mode: 'tab' };
 }
 
-async function closeOptionB() {
+async function closeOptionB({ refocus = true } = {}) {
   if (openedWindowId != null) {
     try { await chrome.windows.remove(openedWindowId); } catch { /* abaikan */ }
     openedWindowId = null;
@@ -131,7 +175,7 @@ async function closeOptionB() {
   if (openedTabId != null) {
     try { await chrome.tabs.remove(openedTabId); } catch { /* abaikan */ }
     openedTabId = null;
-    if (dashboardTabId != null) {
+    if (refocus && dashboardTabId != null) {
       try { await chrome.tabs.update(dashboardTabId, { active: true }); } catch { /* abaikan */ }
     }
   }
@@ -139,13 +183,40 @@ async function closeOptionB() {
 
 // ------------------------------------------------------------- tugas ------
 function sameTask(a, b) {
-  return !!a && !!b && a.taskId === b.taskId && a.modePreference === b.modePreference
+  return !!a && !!b && a.taskId === b.taskId
+    && a.modePreference === b.modePreference
     && a.targetUrl === b.targetUrl;
+}
+
+function stopFallbackPoll() {
+  if (fallbackPoll) { clearInterval(fallbackPoll); fallbackPoll = null; }
+}
+
+/**
+ * Saat tab dashboard berada di latar (Android), timer di halaman bisa
+ * di-throttle. Service worker tetap memantau agar tahu tugas sudah berakhir.
+ */
+function startFallbackPoll(taskId) {
+  stopFallbackPoll();
+  fallbackPoll = setInterval(async () => {
+    try {
+      const r = await api('/api/ext/task');
+      const t = r && r.task;
+      if (!t || t.taskId !== taskId) {
+        stopFallbackPoll();
+        await closeOptionB({ refocus: true });
+        await clearRules();
+        activeTask = null;
+        await saveState();
+      }
+    } catch { /* abaikan */ }
+  }, 1500);
 }
 
 async function applyTask(task) {
   if (!task) {
-    await closeOptionB();
+    stopFallbackPoll();
+    await closeOptionB({ refocus: true });
     await clearRules();
     activeTask = null;
     await saveState();
@@ -158,14 +229,25 @@ async function applyTask(task) {
   await saveState();
   await installRules(task);
 
-  // Opsi B dipilih (fallback/manual) -> buka popup/tab.
-  if (task.modePreference && task.modePreference !== 'iframe') {
-    await openOptionB(task);
-  } else if (prev && prev.taskId === task.taskId && prev.modePreference !== 'iframe') {
-    // kembali ke iframe
-    await closeOptionB();
+  task.incognito = task.modePreference === 'incognito';
+  const wantsPopup = (task.modePreference && task.modePreference !== 'iframe') || task.isV3;
+  if (wantsPopup) {
+    if (!prev || prev.taskId !== task.taskId || prev.modePreference !== task.modePreference) {
+      try {
+        await openOptionB(task);
+      } catch (e) {
+        await api('/api/ext/error', {
+          taskId: task.taskId, code: 'open-failed', message: e && e.message,
+        }).catch(() => {});
+      }
+    }
+    startFallbackPoll(task.taskId);
+  } else {
+    stopFallbackPoll();
+    if (prev && (prev.taskId !== task.taskId || prev.modePreference !== 'iframe')) {
+      await closeOptionB({ refocus: true });
+    }
   }
-  if (prev && prev.taskId !== task.taskId) await closeOptionB();
 }
 
 // ------------------------------------------------------------ pesan -------
@@ -197,23 +279,41 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const taskId = ev.taskId || (activeTask && activeTask.taskId);
 
         if (ev.kind === 'ready') {
+          if (activeTask && taskId === activeTask.taskId) {
+            activeTask.ready = true;
+            await saveState();
+          }
           await api('/api/ext/ready', { taskId, mode: ev.mode || 'iframe' });
         } else if (ev.kind === 'token') {
-          await api('/api/ext/token', { taskId, token: ev.token });
-          await closeOptionB();
-          await clearRules();
+          try {
+            await api('/api/ext/token', { taskId, token: ev.token });
+          } finally {
+            stopFallbackPoll();
+            await closeOptionB({ refocus: true });
+            await clearRules();
+          }
         } else if (ev.kind === 'error') {
-          await api('/api/ext/error', { taskId, code: ev.code || 'error', message: ev.message || '' });
+          await api('/api/ext/error', {
+            taskId, code: ev.code || 'error', message: ev.message || '',
+          }).catch(() => {});
         } else if (ev.kind === 'action') {
-          await api('/api/ext/action', { taskId, type: ev.action });
-          if (ev.action === 'skip') { await closeOptionB(); await clearRules(); }
+          try {
+            await api('/api/ext/action', { taskId, type: ev.action });
+          } finally {
+            if (ev.action === 'skip') {
+              stopFallbackPoll();
+              await closeOptionB({ refocus: true });
+              await clearRules();
+            }
+          }
         }
         return sendResponse({ ok: true });
       }
 
       if (msg.type === 'CT_EXT_REQUEST_FALLBACK') {
         if (activeTask) {
-          activeTask.modePreference = 'popup';
+          activeTask.modePreference = msg.incognito ? 'incognito' : 'popup';
+          activeTask.incognito = !!msg.incognito;
           await saveState();
           await openOptionB(activeTask);
           await api('/api/ext/action', { taskId: activeTask.taskId, type: 'fallback' }).catch(() => {});
@@ -226,14 +326,38 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return sendResponse({ ok: false, error: e && e.message });
     }
   })();
-  return true; // respons asinkron
+  return true;
+});
+
+// ------------------------------------------- penutupan manual Opsi B ------
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  if (tabId !== openedTabId) return;
+  openedTabId = null;
+  if (dashboardTabId != null) {
+    try { await chrome.tabs.update(dashboardTabId, { active: true }); } catch { /* abaikan */ }
+  }
+  // Jangan auto-skip: pengguna masih bisa membuka lagi lewat tombol Popup.
+});
+
+chrome.windows.onRemoved.addListener(async (windowId) => {
+  if (windowId !== openedWindowId) return;
+  openedWindowId = null;
 });
 
 // --------------------------------------------------- error navigasi -------
 chrome.webNavigation.onErrorOccurred.addListener((d) => {
-  if (!activeTask) return;
+  if (!activeTask || !activeTask.taskId) return;
   if (d.frameId !== 0) return;
-  if (!d.url || !d.url.includes('__ct_ext=1')) return;
+  if (!d.url) return;
+  // Hanya navigasi untuk tugas ini.
+  let taskParam = '';
+  try { taskParam = new URL(d.url).searchParams.get('task') || ''; } catch { return; }
+  if (taskParam !== activeTask.taskId) return;
+  // window.stop() / pembatalan navigasi normal: bukan kegagalan.
+  if (d.error === 'net::ERR_ABORTED') return;
+  // Sudah siap: jangan laporkan error susulan.
+  if (activeTask.ready) return;
+
   api('/api/ext/error', {
     taskId: activeTask.taskId,
     code: 'navigation-error',
@@ -241,5 +365,4 @@ chrome.webNavigation.onErrorOccurred.addListener((d) => {
   }).catch(() => {});
 });
 
-// Bersihkan aturan bila service worker dimatikan paksa.
 chrome.runtime.onSuspend && chrome.runtime.onSuspend.addListener(() => { clearRules(); });
