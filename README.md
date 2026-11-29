@@ -80,6 +80,26 @@ Jalankan `ctsolver proxy guide` untuk panduan yang sama di terminal. Status beru
 
 Tanpa port 80, tanpa `/etc/hosts`, tanpa root.
 
+### Logging (mode web)
+
+`ctsolver start --local` menulis log ke terminal **dan** ke berkas harian:
+
+```
+~/.ctsolver/logs/ctsolver-YYYY-MM-DD.log
+```
+
+Kategori: `boot`, `task`, `ext`, `prio`, `ui`. Yang dicatat antara lain:
+
+- prioritas yang dikirim ke server beserta HTTP status,
+- setiap tugas diterima (tipe, host, siteKey sebagian, prioritas aktif),
+- pembuatan tugas ekstensi (taskId, mode, forceIframe),
+- widget siap, token diterima, hasil submit (HTTP + potongan body),
+- error dari ekstensi, transisi mode, timeout,
+- denyut "menunggu tugas" tiap 30 detik **beserta isi respons server**
+  (mis. `{"respon":"{}"}` = server tidak memberi tugas),
+- kejadian di dashboard: tugas tampil, iframe LOADED, iframe menampilkan
+  tugas lama, reload paksa, watchdog, tombol stop-after.
+
 ### Priority (sama seperti APK)
 
 APK ct-droid punya pemilih **Priority** 0%–100% (langkah 5%) dengan keterangan

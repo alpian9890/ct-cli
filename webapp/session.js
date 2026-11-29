@@ -22,9 +22,17 @@ class WebSession {
   /**
    * @param {{pool:object, cfg:function|object}} opts
    */
-  constructor({ pool, cfg, onUpdate, solveMode = 'ext' }) {
+  constructor({ pool, cfg, onUpdate, solveMode = 'ext', log = null }) {
     this.pool = pool;
     this.cfg = cfg;
+    // Logger terpusat (terminal + berkas). Bila tidak ada, pakai no-op.
+    this.log = log || require('../lib/log').noopLogger();
+    this.L = {
+      task: this.log.child('task'),
+      ext: this.log.child('ext'),
+      prio: this.log.child('prio'),
+      ui: this.log.child('ui'),
+    };
     this.solveMode = solveMode === 'proxy' ? 'proxy' : 'ext';
     this.onUpdate = onUpdate || (() => {});
 
@@ -136,6 +144,7 @@ class WebSession {
     this.status = 'waiting';
     this.waitStartedAt = Date.now();
     this.lastError = null;
+    this.L.task.info('sesi dimulai', { solveMode: this.solveMode });
     this._emit();
 
     const prev = this._loop;
@@ -167,6 +176,7 @@ class WebSession {
   }
 
   stop() {
+    this.L.task.info('sesi dihentikan', { status: this.status });
     this._stop = true;
     this._loopGen += 1;
     this.running = false;
@@ -254,6 +264,7 @@ class WebSession {
     try {
       const pr = String((this.cfg() || {}).priority ?? '0');
       const r = await worker.updateWorkerPriority(this.session, pr);
+      this.L.prio.info('prioritas dikirim ke server', { priority: pr, http: r.status });
       if (r.status !== 200) this.lastError = `prioritas gagal (HTTP ${r.status})`;
     } catch (e) {
       this.lastError = `prioritas gagal: ${e.message}`;
@@ -272,6 +283,8 @@ class WebSession {
 
       // tunggu tugas (retry 3000 ms seperti APK)
       let payload = null;
+      let waitSince = Date.now();
+      let lastBeat = 0;
       while (!this._stop && gen === this._loopGen) {
         const r = await worker.newCaptcha(this.session, 1, includeFuncaptcha);
         const c = r.data || {};
@@ -287,6 +300,20 @@ class WebSession {
           payload = c;
           break;
         }
+        // Denyut tunggu: catat tiap ~30 detik agar waktu tunggu panjang terlihat.
+        const waited = Math.round((Date.now() - waitSince) / 1000);
+        if (waited - lastBeat >= 30) {
+          lastBeat = waited;
+          let bodySnip = '';
+          try { bodySnip = JSON.stringify(r.data || {}).slice(0, 140); } catch { /* opsional */ }
+          this.L.task.info('menunggu tugas', {
+            detik: waited,
+            priority: String((this.cfg() || {}).priority ?? '0'),
+            typeFilter: (this.cfg() || {}).type || 'semua',
+            lastStatus: r.status,
+            respon: bodySnip,
+          });
+        }
         await new Promise((res) => setTimeout(res, delay));
       }
       if (!payload || this._stop || gen !== this._loopGen) break;
@@ -295,12 +322,26 @@ class WebSession {
       this.current = payload;
       this.currentType = captchaTypes.detectType(payload);
       this.currentInfo = captchaTypes.describe(this.currentType);
+      this.L.task.info('tugas diterima', {
+        round: this.stats.round,
+        type: this.currentType,
+        host: (() => { try { return new URL(payload.page_url).hostname; } catch { return payload.page_url; } })(),
+        priority: String((this.cfg() || {}).priority ?? '0'),
+        siteKey: String(payload.site_key || '').slice(0, 12),
+      });
       this.status = 'solving';
       this.taskStartedAt = Date.now();
       this.waitStartedAt = null;
       this._emit();
 
       const res = await this._solve(payload);
+      this.L.task.info('tugas selesai', {
+        type: this.currentType,
+        outcome: res.stopped ? 'stopped' : res.skipped ? 'skipped' : res.ok ? 'submitted' : 'gagal',
+        http: res.status,
+        skippedTotal: this.stats.skipped,
+        solvedTotal: this.stats.submitted,
+      });
       if (res.stopped || gen !== this._loopGen) {
         this.current = null;
         this.round = null;
@@ -478,7 +519,11 @@ class WebSession {
 
   /** Ekstensi melaporkan widget sudah siap. */
   onExtReady(taskId, mode) {
-    if (!this._ext || !this._extMatch(taskId)) return { ok: false, error: 'task tidak cocok' };
+    if (!this._ext || !this._extMatch(taskId)) {
+      this.L.ext.warn('ready diabaikan (task tidak cocok)', { taskId, aktif: this._ext && this._ext.taskId });
+      return { ok: false, error: 'task tidak cocok' };
+    }
+    this.L.ext.info('widget siap', { taskId, mode: mode || this._ext.modePreference });
     this._ext.ready = true;
     this._ext.state = 'siap';
     if (mode === 'popup' || mode === 'tab') this._ext.modePreference = mode;
@@ -488,8 +533,15 @@ class WebSession {
 
   /** Token dari ekstensi. */
   onExtToken(taskId, token) {
-    if (!this._ext || !this._extMatch(taskId)) return { ok: false, error: 'task tidak cocok' };
-    if (typeof token !== 'string' || token.length < 20) return { ok: false, error: 'token tidak valid' };
+    if (!this._ext || !this._extMatch(taskId)) {
+      this.L.ext.warn('token diabaikan (task tidak cocok)', { taskId, aktif: this._ext && this._ext.taskId });
+      return { ok: false, error: 'task tidak cocok' };
+    }
+    if (typeof token !== 'string' || token.length < 20) {
+      this.L.ext.warn('token tidak valid', { taskId, len: typeof token === 'string' ? token.length : -1 });
+      return { ok: false, error: 'token tidak valid' };
+    }
+    this.L.ext.info('token diterima', { taskId, type: this._ext.type, len: token.length });
     this._ext.state = 'selesai';
     this.command({ type: 'ext_token', taskId: this._ext.taskId, token });
     return { ok: true };
@@ -504,7 +556,11 @@ class WebSession {
 
   /** Error dari ekstensi. */
   onExtError(taskId, code, message) {
-    if (!this._ext || !this._extMatch(taskId)) return { ok: false, error: 'task tidak cocok' };
+    if (!this._ext || !this._extMatch(taskId)) {
+      this.L.ext.warn('error diabaikan (task tidak cocok)', { taskId, code, aktif: this._ext && this._ext.taskId });
+      return { ok: false, error: 'task tidak cocok' };
+    }
+    this.L.ext.warn('error dari ekstensi', { taskId, code, message: String(message || '').slice(0, 200) });
     this._ext.error = { code, message };
     this._ext.state = 'error';
     this.command({ type: 'ext_error', taskId: this._ext.taskId, code, message });
@@ -591,6 +647,10 @@ class WebSession {
       ready: false,
       error: null,
     };
+    this.L.ext.info('tugas ekstensi dibuat', {
+      taskId, type, mode: modeAwal, forceIframe: this._ext.forceIframe,
+      host: this._ext.host, enterprise: this._ext.enterprise,
+    });
     this._emit();
 
     const deadline = Date.now() + (isV3 ? 90000 : 300000);
@@ -617,6 +677,7 @@ class WebSession {
             return { skipped: true };
           }
           if (cmd.action === 'fallback') {
+            this.L.ext.info('pindah ke popup', { taskId });
             this._ext.modePreference = 'popup';
             this._ext.forceIframe = false;
             this._ext.ready = false;
@@ -625,6 +686,7 @@ class WebSession {
             continue;
           }
           if (cmd.action === 'incognito') {
+            this.L.ext.info('pindah ke incognito', { taskId });
             // Mode bersih: jendela incognito dengan storage terpisah.
             this._ext.modePreference = 'incognito';
             this._ext.forceIframe = false;
@@ -635,6 +697,7 @@ class WebSession {
             continue;
           }
           if (cmd.action === 'iframe-reset') {
+            this.L.ext.info('pindah ke iframe', { taskId });
             this._ext.modePreference = 'iframe';
             this._ext.forceIframe = true;   // hormati pilihan pengguna utk v3
             this._ext.ready = false;
@@ -702,9 +765,13 @@ class WebSession {
       }
 
       this.lastError = 'timeout menunggu ekstensi';
+      this.L.ext.warn('timeout menunggu ekstensi', {
+        taskId, type, detik: Math.round((isV3 ? 90000 : 300000) / 1000),
+      });
       await worker.captchaSkipped(this.session, c);
       return { skipped: true };
     } finally {
+      this.L.ext.info('tugas ekstensi berakhir', { taskId });
       this._ext = null;
       this._emit();
     }
@@ -784,6 +851,10 @@ class WebSession {
       response = parts[0];
       hcaptchaRespKey = parts[1] || '';
     }
+    this.L.ext.info('kirim jawaban ke server', {
+      type: this.currentType, len: typeof response === 'string' ? response.length : -1,
+      hcaptchaRespKey: !!hcaptchaRespKey,
+    });
     const resp = await worker.captchaResponse(
       this.session,
       { ...c, type: this.currentType, ...(hcaptchaRespKey ? { hcaptchaRespKey } : {}) },
@@ -791,8 +862,12 @@ class WebSession {
     );
     if (resp.status === 200) {
       this.lastError = null;
+      this.L.ext.info('jawaban diterima server', { http: resp.status });
     } else {
       this.lastError = `submit gagal (HTTP ${resp.status})`;
+      this.L.ext.warn('jawaban ditolak server', {
+        http: resp.status, body: String(resp.text || '').slice(0, 160),
+      });
     }
     return { ok: resp.status === 200, status: resp.status, body: resp.text };
   }

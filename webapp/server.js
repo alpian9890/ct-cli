@@ -125,6 +125,12 @@ async function startServer({ web, port = 8080, host = '127.0.0.1', allowBump = t
         });
       });
 
+      // log dari dashboard (klien) -> berkas log yang sama
+      if (u.pathname === '/api/log' && req.method === 'POST') {
+        const b = await readBody();
+        return json(actions.logClient ? actions.logClient(b) : { ok: false });
+      }
+
       // status
       if (u.pathname === '/api/state') {
         return json({

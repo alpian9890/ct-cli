@@ -20,6 +20,18 @@
   let imgLoading = false;
 
   // ---------------------------------------------------------------- helpers
+  /** Kirim catatan dari UI ke log server (terminal + berkas). */
+  function clog(msg, data, level) {
+    try {
+      fetch('/api/log', {
+        method: 'POST',
+        headers: { 'x-ct-token': TOKEN, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ msg, data, level: level || 'info' }),
+        keepalive: true,
+      }).catch(() => {});
+    } catch { /* opsional */ }
+  }
+
   async function post(path, body) {
     return api(path, { method: 'POST', body: JSON.stringify(body || {}) });
   }
@@ -319,6 +331,7 @@
   let lastErrorSeen = null;
   let extPageTaskId = null;     // taskId yang benar-benar termuat di iframe
   let extHardReloaded = null;   // taskId yang sudah dipaksa reload sekali
+  let extTaskStartedAt = 0;     // kapan iframe tugas ini mulai dimuat
   let liveProbe = null;     // probe tugas yang sedang diperiksa
   let proxyOk = null;       // null=belum diperiksa, true/false
 
@@ -427,8 +440,15 @@
       const d = e.data;
       if (!d || d.source !== 'ct-ext-page' || d.type !== 'LOADED') return;
       extPageTaskId = d.taskId || null;
+      clog('iframe LOADED', {
+        taskId: d.taskId, host: d.host,
+        aktif: state && state.ext ? state.ext.taskId : null,
+      });
       if (state && state.ext && d.taskId && d.taskId !== state.ext.taskId) {
         // Iframe masih menampilkan tugas lama -> paksa muat ulang.
+        clog('iframe menampilkan tugas lama -> reload paksa', {
+          dimuat: d.taskId, aktif: state.ext.taskId,
+        }, 'warn');
         forceExtFrame();
       } else {
         renderExt();
@@ -487,6 +507,7 @@
     const frame = $('extFrame');
     if (!frame || !state || !state.ext) return;
     extLastTaskKey = null;
+    clog('paksa muat ulang iframe', { taskId: state.ext.taskId, host: state.ext.host });
     try { frame.src = 'about:blank'; } catch { /* opsional */ }
     setTimeout(() => {
       if (!state || !state.ext) return;
@@ -508,6 +529,7 @@
     panel.hidden = !(isExt && ext);
     if (!isExt || !ext) {
       extLastTaskKey = null; extLastSendKey = null; extFrameUrl = null;
+      extPageTaskId = null; extTaskStartedAt = 0;
       if (extWatchdog) { clearTimeout(extWatchdog); extWatchdog = null; }
       return;
     }
@@ -559,8 +581,19 @@
       if (key !== extLastTaskKey) {
         extLastTaskKey = key;
         extPageTaskId = null;
+        extTaskStartedAt = Date.now();
         extFrameUrl = ext.targetUrl + '&_=' + Date.now();
         $('extFrame').src = extFrameUrl;
+      }
+
+      // Deteksi cepat tugas basi: halaman harus melapor taskId aktif.
+      if (extPageTaskId !== ext.taskId && extHardReloaded !== ext.taskId
+          && extTaskStartedAt && Date.now() - extTaskStartedAt > 3000) {
+        extHardReloaded = ext.taskId;
+        clog('iframe belum melapor tugas aktif -> reload paksa', {
+          taskId: ext.taskId, dimuat: extPageTaskId, host: ext.host,
+        }, 'warn');
+        forceExtFrame();
       }
     }
 
@@ -568,6 +601,10 @@
     const sendKey = `${ext.taskId}|${ext.modePreference}|${ext.targetUrl}`;
     if (sendKey !== extLastSendKey) {
       extLastSendKey = sendKey;
+      clog('tugas tampil di UI', {
+        taskId: ext.taskId, type: ext.type, host: ext.host,
+        mode: ext.modePreference, seq: ext.seq,
+      });
       postExt({ type: 'CT_EXT_TASK_UPDATE', task: ext });
 
       // Watchdog: bila iframe tidak siap dalam 20 detik, pindah ke Opsi B.
@@ -586,6 +623,7 @@
             toast('Memuat ulang halaman verifikasi…');
             return;
           }
+          clog('watchdog: beralih ke popup', { taskId: tid }, 'warn');
           postExt({ type: 'CT_EXT_FALLBACK' });
           toast('Iframe belum siap — beralih ke popup');
         }, 20000);
@@ -781,6 +819,7 @@
       const on = !(state && state.stopAfterTask);
       try {
         await post('/api/stop-after', { value: on });
+        clog(on ? 'stop-after diaktifkan' : 'stop-after dibatalkan', { status: state && state.status });
         toast(on ? 'Akan berhenti setelah tugas ini selesai' : 'Batal berhenti otomatis');
       } catch (e) { toast(e.message); }
       await poll();
@@ -794,6 +833,7 @@
       }
     });
 
+    clog('dashboard dibuka', { ua: navigator.userAgent.slice(0, 80) });
     initLive();
     initExt();
     startPolling();
